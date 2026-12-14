@@ -1,26 +1,28 @@
 ---
-# DEV discovery only: list every update WSUS/WUA returns for the targeted hosts.
+# DEV discovery only: list every update WSUS/WUA returns for one limited DEV host.
 # state: searched never installs or downloads. reboot is forced off.
-# Classification here is exploratory and is not a production filter.
+# Module failures are not suppressed. A missing result structure fails closed
+# and is never reported as zero available updates.
 
 - name: Discover all managed-server updates
   hosts: mssql_hosts
   gather_facts: false
-  vars:
-    wsus_discovery_unsafe_limits:
-      - all
-      - "*"
-      - mssql_hosts
-
   tasks:
-    - name: Require an explicit inventory limit
+    - name: Require exactly one explicitly limited DEV host
       ansible.builtin.assert:
         that:
           - (ansible_limit | default('') | trim | length) > 0
-          - (ansible_limit | default('') | trim | lower) not in wsus_discovery_unsafe_limits
+          - (ansible_limit | default('') | trim) is match('^[A-Za-z0-9._-]+$')
+          - (ansible_play_hosts | default([]) | length) == 1
+          - (inventory_hostname | lower) == (ansible_limit | default('') | trim | lower)
+          - (wsus_discovery_environment | default('') | string | trim | upper) == 'DEV'
         fail_msg: >-
-          WSUS discovery requires an explicit --limit that is not blank, all, *,
-          or the full mssql_hosts group (ansible_limit='{{ ansible_limit | default('') }}').
+          WSUS discovery must target exactly one DEV host.
+          Use --limit with a single inventory hostname, and set
+          wsus_discovery_environment=DEV for that run
+          (ansible_limit='{{ ansible_limit | default('') }}',
+          play_hosts={{ ansible_play_hosts | default([]) | length }},
+          environment='{{ wsus_discovery_environment | default('') }}').
       changed_when: false
 
     - name: Search all update categories from the managed update server
@@ -32,25 +34,21 @@
         reboot: false
       register: wsus_all_search
       changed_when: false
-      failed_when: false
 
-    - name: Fail clearly when update discovery fails
-      ansible.builtin.fail:
-        msg: >-
-          WSUS discovery failed on {{ inventory_hostname }}.
-          This is not treated as zero available updates.
-          failed={{ wsus_all_search.failed | default(false) }}
-          unreachable={{ wsus_all_search.unreachable | default(false) }}
-          msg={{ wsus_all_search.msg | default('no module message') }}
-      when:
-        - (wsus_all_search.failed | default(false) | bool)
-          or (wsus_all_search.unreachable | default(false) | bool)
-          or (wsus_all_search.updates is not defined)
+    - name: Fail closed unless the search returned the expected structure
+      ansible.builtin.assert:
+        that:
+          - wsus_all_search is succeeded
+          - wsus_all_search.updates is mapping
+          - wsus_all_search.filtered_updates is not defined or wsus_all_search.filtered_updates is mapping
+        fail_msg: >-
+          WSUS discovery on {{ inventory_hostname }} did not return the expected
+          search structure. This is not treated as zero available updates.
 
     - name: Preserve the complete search result for troubleshooting
       ansible.builtin.set_fact:
         wsus_all_search_metadata: "{{ wsus_all_search }}"
-        wsus_all_updates: "{{ wsus_all_search.updates | default({}) }}"
+        wsus_all_updates: "{{ wsus_all_search.updates }}"
         wsus_all_filtered_updates: "{{ wsus_all_search.filtered_updates | default({}) }}"
       changed_when: false
 

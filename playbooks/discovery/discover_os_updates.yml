@@ -1,32 +1,36 @@
 ---
-# DEV discovery only: inspect Windows classification search results.
+# DEV discovery only: inspect Windows classification search results on one DEV host.
 # This does not install, download, or reboot.
-# OS vs SQL separation below is exploratory. Do not treat it as production filtering.
-# A non-SQL title is not assumed to be a Windows OS update.
+# The SQL title filter is simulated after discovery. It is not enforced with
+# the win_updates reject_list parameter, so rejected titles remain visible.
+# OS vs SQL separation below is exploratory. A category containing "Windows"
+# is not proof of product ownership. A non-SQL title is not assumed to be an OS update.
 
-- name: Discover candidate OS updates
+- name: Discover exploratory OS update candidates
   hosts: mssql_hosts
   gather_facts: false
   vars:
-    wsus_discovery_unsafe_limits:
-      - all
-      - "*"
-      - mssql_hosts
-    # Initial title rejection only. Product category names are not assumed.
     wsus_sql_title_markers:
       - sql server
       - sqlserver
       - mssql
 
   tasks:
-    - name: Require an explicit inventory limit
+    - name: Require exactly one explicitly limited DEV host
       ansible.builtin.assert:
         that:
           - (ansible_limit | default('') | trim | length) > 0
-          - (ansible_limit | default('') | trim | lower) not in wsus_discovery_unsafe_limits
+          - (ansible_limit | default('') | trim) is match('^[A-Za-z0-9._-]+$')
+          - (ansible_play_hosts | default([]) | length) == 1
+          - (inventory_hostname | lower) == (ansible_limit | default('') | trim | lower)
+          - (wsus_discovery_environment | default('') | string | trim | upper) == 'DEV'
         fail_msg: >-
-          WSUS discovery requires an explicit --limit that is not blank, all, *,
-          or the full mssql_hosts group (ansible_limit='{{ ansible_limit | default('') }}').
+          WSUS discovery must target exactly one DEV host.
+          Use --limit with a single inventory hostname, and set
+          wsus_discovery_environment=DEV for that run
+          (ansible_limit='{{ ansible_limit | default('') }}',
+          play_hosts={{ ansible_play_hosts | default([]) | length }},
+          environment='{{ wsus_discovery_environment | default('') }}').
       changed_when: false
 
     - name: Search Windows patching classifications on the managed update server
@@ -40,52 +44,48 @@
         reboot: false
       register: wsus_os_search
       changed_when: false
-      failed_when: false
 
-    - name: Fail clearly when update discovery fails
-      ansible.builtin.fail:
-        msg: >-
-          OS classification discovery failed on {{ inventory_hostname }}.
-          This is not treated as zero available updates.
-          failed={{ wsus_os_search.failed | default(false) }}
-          unreachable={{ wsus_os_search.unreachable | default(false) }}
-          msg={{ wsus_os_search.msg | default('no module message') }}
-      when:
-        - (wsus_os_search.failed | default(false) | bool)
-          or (wsus_os_search.unreachable | default(false) | bool)
-          or (wsus_os_search.updates is not defined)
+    - name: Fail closed unless the search returned the expected structure
+      ansible.builtin.assert:
+        that:
+          - wsus_os_search is succeeded
+          - wsus_os_search.updates is mapping
+          - wsus_os_search.filtered_updates is not defined or wsus_os_search.filtered_updates is mapping
+        fail_msg: >-
+          OS classification discovery on {{ inventory_hostname }} did not return
+          the expected search structure. This is not treated as zero available updates.
 
     - name: Preserve the complete search result for troubleshooting
       ansible.builtin.set_fact:
         wsus_os_search_metadata: "{{ wsus_os_search }}"
-        wsus_os_updates: "{{ wsus_os_search.updates | default({}) }}"
+        wsus_os_updates: "{{ wsus_os_search.updates }}"
         wsus_os_filtered_updates: "{{ wsus_os_search.filtered_updates | default({}) }}"
         wsus_os_rejected: []
-        wsus_os_accepted: []
         wsus_os_sql_by_category: []
         wsus_os_ambiguous: []
-        wsus_os_candidate: []
-        wsus_os_verified: []
+        wsus_os_exploratory_candidates: []
         wsus_os_unclassified: []
       changed_when: false
 
+    # Each update is placed in one list only.
     - name: Classify each returned update without installing it
       ansible.builtin.set_fact:
-        wsus_os_rejected: "{{ wsus_os_rejected + [wsus_view] if wsus_title_rejected else wsus_os_rejected }}"
-        wsus_os_accepted: "{{ wsus_os_accepted + [wsus_view] if not wsus_title_rejected else wsus_os_accepted }}"
-        wsus_os_sql_by_category: "{{ wsus_os_sql_by_category + [wsus_view] if wsus_sql_category else wsus_os_sql_by_category }}"
-        wsus_os_ambiguous: "{{ wsus_os_ambiguous + [wsus_view] if wsus_is_ambiguous else wsus_os_ambiguous }}"
-        wsus_os_verified: "{{ wsus_os_verified + [wsus_view] if wsus_is_verified_os else wsus_os_verified }}"
-        wsus_os_candidate: "{{ wsus_os_candidate + [wsus_view] if wsus_is_candidate_os else wsus_os_candidate }}"
-        wsus_os_unclassified: "{{ wsus_os_unclassified + [wsus_view] if wsus_is_unclassified else wsus_os_unclassified }}"
+        wsus_os_rejected: "{{ wsus_os_rejected + [wsus_view] if wsus_bucket == 'rejected' else wsus_os_rejected }}"
+        wsus_os_ambiguous: "{{ wsus_os_ambiguous + [wsus_view] if wsus_bucket == 'ambiguous' else wsus_os_ambiguous }}"
+        wsus_os_sql_by_category: "{{ wsus_os_sql_by_category + [wsus_view] if wsus_bucket == 'sql_category' else wsus_os_sql_by_category }}"
+        wsus_os_exploratory_candidates: >-
+          {{
+            wsus_os_exploratory_candidates + [wsus_view]
+            if wsus_bucket == 'exploratory_os'
+            else wsus_os_exploratory_candidates
+          }}
+        wsus_os_unclassified: "{{ wsus_os_unclassified + [wsus_view] if wsus_bucket == 'unclassified' else wsus_os_unclassified }}"
       vars:
         wsus_title: "{{ item.value.title | default('') }}"
         wsus_title_l: "{{ wsus_title | lower }}"
         wsus_categories: "{{ item.value.categories | default([]) }}"
-        wsus_categories_l: "{{ wsus_categories | map('lower') | list }}"
-        wsus_categories_text: "{{ wsus_categories_l | join(' ') }}"
+        wsus_categories_text: "{{ wsus_categories | map('lower') | join(' ') }}"
         wsus_title_rejected: "{{ (wsus_sql_title_markers | select('in', wsus_title_l) | list | length) > 0 }}"
-        # Exploratory: any returned category whose name contains 'sql'.
         wsus_sql_category: "{{ 'sql' in wsus_categories_text }}"
         wsus_has_categories: "{{ (wsus_categories | length) > 0 }}"
         wsus_windows_category: "{{ 'windows' in wsus_categories_text }}"
@@ -95,7 +95,6 @@
           kb: "{{ item.value.kb | default([]) }}"
           categories: "{{ wsus_categories }}"
           metadata: "{{ item.value }}"
-        # Ambiguous when SQL signals disagree, categories are missing, or title mentions sql without the rejection phrases.
         wsus_is_ambiguous: >-
           {{
             (not wsus_has_categories)
@@ -104,30 +103,19 @@
             or (('sql' in wsus_title_l) and not wsus_title_rejected)
             or (wsus_title_rejected and wsus_windows_category)
           }}
-        # Positively verified OS requires Windows in a returned category, no SQL signals, and categories present.
-        wsus_is_verified_os: >-
+        wsus_bucket: >-
           {{
-            wsus_has_categories
-            and wsus_windows_category
-            and (not wsus_title_rejected)
-            and (not wsus_sql_category)
-            and (not wsus_is_ambiguous)
-          }}
-        # Candidate OS: classification search hit, not title-rejected, not SQL-by-category, not ambiguous, not yet verified.
-        wsus_is_candidate_os: >-
-          {{
-            (not wsus_title_rejected)
-            and (not wsus_sql_category)
-            and (not wsus_is_ambiguous)
-            and (not wsus_is_verified_os)
-          }}
-        wsus_is_unclassified: >-
-          {{
-            (not wsus_title_rejected)
-            and (not wsus_is_verified_os)
-            and (not wsus_is_candidate_os)
-            and (not wsus_is_ambiguous)
-            and (not wsus_sql_category)
+            'rejected' if wsus_title_rejected and not wsus_is_ambiguous
+            else (
+              'ambiguous' if wsus_is_ambiguous
+              else (
+                'sql_category' if wsus_sql_category
+                else (
+                  'exploratory_os' if (wsus_has_categories and wsus_windows_category)
+                  else 'unclassified'
+                )
+              )
+            )
           }}
       loop: "{{ wsus_os_updates | dict2items }}"
       loop_control:
@@ -141,38 +129,28 @@
           found_update_count: "{{ wsus_os_search.found_update_count | default(wsus_os_updates | length) }}"
           filtered_update_count: "{{ wsus_os_filtered_updates | length }}"
           rejected_sql_title_count: "{{ wsus_os_rejected | length }}"
-          accepted_after_title_filter_count: "{{ wsus_os_accepted | length }}"
           sql_related_by_category_count: "{{ wsus_os_sql_by_category | length }}"
           ambiguous_count: "{{ wsus_os_ambiguous | length }}"
-          candidate_os_count: "{{ wsus_os_candidate | length }}"
-          verified_os_count: "{{ wsus_os_verified | length }}"
+          exploratory_os_candidate_count: "{{ wsus_os_exploratory_candidates | length }}"
           unclassified_count: "{{ wsus_os_unclassified | length }}"
 
-    - name: Display updates rejected by the SQL Server title filter
+    - name: Display updates rejected by the simulated SQL Server title filter
       ansible.builtin.debug:
         var: wsus_os_rejected
-
-    - name: Display updates accepted by the SQL Server title filter
-      ansible.builtin.debug:
-        var: wsus_os_accepted
-
-    - name: Display updates whose returned categories look SQL-related
-      ansible.builtin.debug:
-        var: wsus_os_sql_by_category
 
     - name: Display ambiguous updates that need review
       ansible.builtin.debug:
         var: wsus_os_ambiguous
 
-    - name: Display candidate OS updates that are not positively verified
+    - name: Display updates whose returned categories look SQL-related
       ansible.builtin.debug:
-        var: wsus_os_candidate
+        var: wsus_os_sql_by_category
 
-    - name: Display positively verified OS updates
+    - name: Display exploratory OS candidates
       ansible.builtin.debug:
-        var: wsus_os_verified
+        var: wsus_os_exploratory_candidates
 
-    - name: Display unclassified non-SQL updates that are not treated as OS updates
+    - name: Display unclassified updates that are not treated as OS updates
       ansible.builtin.debug:
         var: wsus_os_unclassified
 

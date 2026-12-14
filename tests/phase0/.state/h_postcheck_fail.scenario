@@ -1,0 +1,12 @@
+{
+    "build_after": "16.0.4135.4",
+    "build_before": "16.0.4125.3",
+    "free_disk_mb": 20480,
+    "installer_exit_code": 0,
+    "installer_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "kb_id": "KB5041321",
+    "pending_reboot": false,
+    "postcheck_fail": true,
+    "servicing_branch": "CU",
+    "target_build": "16.0.4135.4"
+}

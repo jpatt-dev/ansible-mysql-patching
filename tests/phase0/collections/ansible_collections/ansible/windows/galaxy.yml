@@ -1,0 +1,11 @@
+namespace: ansible
+name: windows
+version: 99.0.0
+readme: README.md
+authors:
+  - Phase0 Mock
+description: Mock ansible.windows modules for Phase 0 local role tests
+license:
+  - MIT
+tags: []
+dependencies: {}

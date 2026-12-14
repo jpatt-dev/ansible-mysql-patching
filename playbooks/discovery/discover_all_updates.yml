@@ -1,0 +1,85 @@
+---
+# DEV discovery only: list every update WSUS/WUA returns for the targeted hosts.
+# state: searched never installs or downloads. reboot is forced off.
+# Classification here is exploratory and is not a production filter.
+
+- name: Discover all managed-server updates
+  hosts: mssql_hosts
+  gather_facts: false
+  vars:
+    wsus_discovery_unsafe_limits:
+      - all
+      - "*"
+      - mssql_hosts
+
+  tasks:
+    - name: Require an explicit inventory limit
+      ansible.builtin.assert:
+        that:
+          - (ansible_limit | default('') | trim | length) > 0
+          - (ansible_limit | default('') | trim | lower) not in wsus_discovery_unsafe_limits
+        fail_msg: >-
+          WSUS discovery requires an explicit --limit that is not blank, all, *,
+          or the full mssql_hosts group (ansible_limit='{{ ansible_limit | default('') }}').
+      changed_when: false
+
+    - name: Search all update categories from the managed update server
+      ansible.windows.win_updates:
+        state: searched
+        category_names:
+          - "*"
+        server_selection: managed_server
+        reboot: false
+      register: wsus_all_search
+      changed_when: false
+      failed_when: false
+
+    - name: Fail clearly when update discovery fails
+      ansible.builtin.fail:
+        msg: >-
+          WSUS discovery failed on {{ inventory_hostname }}.
+          This is not treated as zero available updates.
+          failed={{ wsus_all_search.failed | default(false) }}
+          unreachable={{ wsus_all_search.unreachable | default(false) }}
+          msg={{ wsus_all_search.msg | default('no module message') }}
+      when:
+        - (wsus_all_search.failed | default(false) | bool)
+          or (wsus_all_search.unreachable | default(false) | bool)
+          or (wsus_all_search.updates is not defined)
+
+    - name: Preserve the complete search result for troubleshooting
+      ansible.builtin.set_fact:
+        wsus_all_search_metadata: "{{ wsus_all_search }}"
+        wsus_all_updates: "{{ wsus_all_search.updates | default({}) }}"
+        wsus_all_filtered_updates: "{{ wsus_all_search.filtered_updates | default({}) }}"
+      changed_when: false
+
+    - name: Display update counts
+      ansible.builtin.debug:
+        msg:
+          host: "{{ inventory_hostname }}"
+          found_update_count: "{{ wsus_all_search.found_update_count | default(wsus_all_updates | length) }}"
+          filtered_update_count: "{{ wsus_all_filtered_updates | length }}"
+          installed_update_count: "{{ wsus_all_search.installed_update_count | default(0) }}"
+          failed_update_count: "{{ wsus_all_search.failed_update_count | default(0) }}"
+          reboot_required: "{{ wsus_all_search.reboot_required | default(false) }}"
+
+    - name: Display titles, KB identifiers, categories, and GUIDs
+      ansible.builtin.debug:
+        msg:
+          guid: "{{ item.key }}"
+          title: "{{ item.value.title | default('') }}"
+          kb: "{{ item.value.kb | default([]) }}"
+          categories: "{{ item.value.categories | default([]) }}"
+          installed: "{{ item.value.installed | default('not_available') }}"
+      loop: "{{ wsus_all_updates | dict2items }}"
+      loop_control:
+        label: "{{ item.value.title | default(item.key) }}"
+
+    - name: Display filtered updates returned by the search
+      ansible.builtin.debug:
+        var: wsus_all_filtered_updates
+
+    - name: Display complete returned metadata
+      ansible.builtin.debug:
+        var: wsus_all_search_metadata

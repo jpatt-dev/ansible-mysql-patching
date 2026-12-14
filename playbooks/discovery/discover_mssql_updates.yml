@@ -1,0 +1,157 @@
+---
+# DEV discovery only: find updates that may be MSSQL updates.
+# Searches every category. Does not install, download, or reboot.
+# Matching is exploratory until DEV WSUS product names are observed.
+# Optional extra var: wsus_discovery_kb (example KB5041321). Empty means no KB filter.
+
+- name: Discover potential MSSQL updates
+  hosts: mssql_hosts
+  gather_facts: false
+  vars:
+    wsus_discovery_unsafe_limits:
+      - all
+      - "*"
+      - mssql_hosts
+    wsus_discovery_kb: ""
+    wsus_sql_title_markers:
+      - sql server
+      - sqlserver
+      - mssql
+
+  tasks:
+    - name: Require an explicit inventory limit
+      ansible.builtin.assert:
+        that:
+          - (ansible_limit | default('') | trim | length) > 0
+          - (ansible_limit | default('') | trim | lower) not in wsus_discovery_unsafe_limits
+        fail_msg: >-
+          WSUS discovery requires an explicit --limit that is not blank, all, *,
+          or the full mssql_hosts group (ansible_limit='{{ ansible_limit | default('') }}').
+      changed_when: false
+
+    - name: Normalize the optional KB filter
+      ansible.builtin.set_fact:
+        wsus_discovery_kb_normalized: "{{ wsus_discovery_kb | default('') | string | trim | upper }}"
+      changed_when: false
+
+    - name: Search all update categories from the managed update server
+      ansible.windows.win_updates:
+        state: searched
+        category_names:
+          - "*"
+        server_selection: managed_server
+        reboot: false
+      register: wsus_mssql_search
+      changed_when: false
+      failed_when: false
+
+    - name: Fail clearly when update discovery fails
+      ansible.builtin.fail:
+        msg: >-
+          MSSQL update discovery failed on {{ inventory_hostname }}.
+          This is not treated as zero available updates.
+          failed={{ wsus_mssql_search.failed | default(false) }}
+          unreachable={{ wsus_mssql_search.unreachable | default(false) }}
+          msg={{ wsus_mssql_search.msg | default('no module message') }}
+      when:
+        - (wsus_mssql_search.failed | default(false) | bool)
+          or (wsus_mssql_search.unreachable | default(false) | bool)
+          or (wsus_mssql_search.updates is not defined)
+
+    - name: Preserve the complete search result for troubleshooting
+      ansible.builtin.set_fact:
+        wsus_mssql_search_metadata: "{{ wsus_mssql_search }}"
+        wsus_mssql_updates: "{{ wsus_mssql_search.updates | default({}) }}"
+        wsus_mssql_filtered_updates: "{{ wsus_mssql_search.filtered_updates | default({}) }}"
+        wsus_mssql_identified: []
+        wsus_mssql_ambiguous: []
+        wsus_mssql_kb_matches: []
+      changed_when: false
+
+    - name: Identify potential and ambiguous SQL updates
+      ansible.builtin.set_fact:
+        wsus_mssql_identified: "{{ wsus_mssql_identified + [wsus_view] if wsus_is_identified else wsus_mssql_identified }}"
+        wsus_mssql_ambiguous: "{{ wsus_mssql_ambiguous + [wsus_view] if wsus_is_ambiguous else wsus_mssql_ambiguous }}"
+        wsus_mssql_kb_matches: "{{ wsus_mssql_kb_matches + [wsus_view] if wsus_kb_match else wsus_mssql_kb_matches }}"
+      vars:
+        wsus_title: "{{ item.value.title | default('') }}"
+        wsus_title_l: "{{ wsus_title | lower }}"
+        wsus_categories: "{{ item.value.categories | default([]) }}"
+        wsus_categories_text: "{{ wsus_categories | map('lower') | join(' ') }}"
+        wsus_kb_list: "{{ item.value.kb | default([]) }}"
+        wsus_kb_text: "{{ wsus_kb_list | map('string') | map('upper') | join(' ') }}"
+        wsus_title_sql: "{{ (wsus_sql_title_markers | select('in', wsus_title_l) | list | length) > 0 }}"
+        wsus_category_sql: "{{ 'sql' in wsus_categories_text }}"
+        wsus_title_mentions_sql: "{{ 'sql' in wsus_title_l }}"
+        wsus_kb_requested: "{{ wsus_discovery_kb_normalized | length > 0 }}"
+        wsus_kb_digits: "{{ wsus_discovery_kb_normalized | regex_replace('^KB', '') }}"
+        wsus_kb_match: >-
+          {{
+            wsus_kb_requested
+            and (
+              (wsus_kb_text is search(wsus_discovery_kb_normalized))
+              or (wsus_kb_text is search(wsus_kb_digits))
+            )
+          }}
+        wsus_view:
+          guid: "{{ item.key }}"
+          title: "{{ wsus_title }}"
+          kb: "{{ wsus_kb_list }}"
+          categories: "{{ wsus_categories }}"
+          metadata: "{{ item.value }}"
+        # Identified when title and category agree, or when a requested KB matches a SQL signal.
+        wsus_is_identified: >-
+          {{
+            (
+              (wsus_title_sql and wsus_category_sql)
+              or (wsus_kb_match and (wsus_title_sql or wsus_category_sql))
+            )
+            and ((not wsus_kb_requested) or wsus_kb_match)
+          }}
+        # Ambiguous when only one SQL signal is present, or the title mentions sql without a clear product match.
+        wsus_is_ambiguous: >-
+          {{
+            (
+              (wsus_title_sql and not wsus_category_sql)
+              or (wsus_category_sql and not wsus_title_sql)
+              or (wsus_title_mentions_sql and not wsus_title_sql)
+              or (wsus_kb_match and not wsus_title_sql and not wsus_category_sql)
+            )
+            and ((not wsus_kb_requested) or wsus_kb_match or wsus_title_sql or wsus_category_sql)
+          }}
+      loop: "{{ wsus_mssql_updates | dict2items }}"
+      loop_control:
+        label: "{{ item.value.title | default(item.key) }}"
+      changed_when: false
+
+    - name: Display MSSQL discovery counts
+      ansible.builtin.debug:
+        msg:
+          host: "{{ inventory_hostname }}"
+          kb_filter: "{{ wsus_discovery_kb_normalized | default('') }}"
+          found_update_count: "{{ wsus_mssql_search.found_update_count | default(wsus_mssql_updates | length) }}"
+          filtered_update_count: "{{ wsus_mssql_filtered_updates | length }}"
+          identified_sql_count: "{{ wsus_mssql_identified | length }}"
+          ambiguous_sql_count: "{{ wsus_mssql_ambiguous | length }}"
+          kb_match_count: "{{ wsus_mssql_kb_matches | length }}"
+
+    - name: Display full metadata for identified SQL updates
+      ansible.builtin.debug:
+        var: wsus_mssql_identified
+
+    - name: Display ambiguous SQL-related updates separately
+      ansible.builtin.debug:
+        var: wsus_mssql_ambiguous
+
+    - name: Display updates that matched the optional KB filter
+      ansible.builtin.debug:
+        var: wsus_mssql_kb_matches
+      when: (wsus_discovery_kb_normalized | length) > 0
+
+    - name: Display filtered updates returned by the search
+      ansible.builtin.debug:
+        var: wsus_mssql_filtered_updates
+
+    - name: Display complete returned metadata
+      ansible.builtin.debug:
+        var: wsus_mssql_search_metadata

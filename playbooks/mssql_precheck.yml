@@ -4,6 +4,16 @@
   gather_facts: false
   vars:
     mssql_execute_patch: false
+  pre_tasks:
+    - name: Refuse remediation mode in precheck playbook
+      ansible.builtin.assert:
+        that:
+          - not (mssql_execute_patch | default(false) | bool)
+        fail_msg: >-
+          playbooks/mssql_precheck.yml cannot run remediation
+          (mssql_execute_patch must be false). Use playbooks/mssql_patch.yml
+          to install patches or reboot.
+        success_msg: Precheck remediation guard passed
   roles:
     - role: mssql_patch
 

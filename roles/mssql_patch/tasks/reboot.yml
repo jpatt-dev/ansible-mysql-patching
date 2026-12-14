@@ -25,10 +25,13 @@
 
 - name: Derive apply reboot signal for post phase
   ansible.builtin.set_fact:
+    # Do not consult reboot_required: that fact may be left over from the pre-patch
+    # reboot phase (pending OS reboot) and would incorrectly force a second reboot
+    # after staging/apply failure. Post-install reboot is driven only by installer
+    # outcome signals set during Apply.
     mssql_apply_reboot_required: >-
       {{
-        (reboot_required | default(false) | bool)
-        or (mssql_reboot_required | default(false) | bool)
+        (mssql_reboot_required | default(false) | bool)
         or ((mssql_installer_result_normalized | default('')) == 'reboot_required')
         or ((patch_status | default('')) == 'reboot_required')
       }}

@@ -1,0 +1,185 @@
+---
+# DEV discovery only: inspect Windows classification search results.
+# This does not install, download, or reboot.
+# OS vs SQL separation below is exploratory. Do not treat it as production filtering.
+# A non-SQL title is not assumed to be a Windows OS update.
+
+- name: Discover candidate OS updates
+  hosts: mssql_hosts
+  gather_facts: false
+  vars:
+    wsus_discovery_unsafe_limits:
+      - all
+      - "*"
+      - mssql_hosts
+    # Initial title rejection only. Product category names are not assumed.
+    wsus_sql_title_markers:
+      - sql server
+      - sqlserver
+      - mssql
+
+  tasks:
+    - name: Require an explicit inventory limit
+      ansible.builtin.assert:
+        that:
+          - (ansible_limit | default('') | trim | length) > 0
+          - (ansible_limit | default('') | trim | lower) not in wsus_discovery_unsafe_limits
+        fail_msg: >-
+          WSUS discovery requires an explicit --limit that is not blank, all, *,
+          or the full mssql_hosts group (ansible_limit='{{ ansible_limit | default('') }}').
+      changed_when: false
+
+    - name: Search Windows patching classifications on the managed update server
+      ansible.windows.win_updates:
+        state: searched
+        category_names:
+          - CriticalUpdates
+          - SecurityUpdates
+          - UpdateRollups
+        server_selection: managed_server
+        reboot: false
+      register: wsus_os_search
+      changed_when: false
+      failed_when: false
+
+    - name: Fail clearly when update discovery fails
+      ansible.builtin.fail:
+        msg: >-
+          OS classification discovery failed on {{ inventory_hostname }}.
+          This is not treated as zero available updates.
+          failed={{ wsus_os_search.failed | default(false) }}
+          unreachable={{ wsus_os_search.unreachable | default(false) }}
+          msg={{ wsus_os_search.msg | default('no module message') }}
+      when:
+        - (wsus_os_search.failed | default(false) | bool)
+          or (wsus_os_search.unreachable | default(false) | bool)
+          or (wsus_os_search.updates is not defined)
+
+    - name: Preserve the complete search result for troubleshooting
+      ansible.builtin.set_fact:
+        wsus_os_search_metadata: "{{ wsus_os_search }}"
+        wsus_os_updates: "{{ wsus_os_search.updates | default({}) }}"
+        wsus_os_filtered_updates: "{{ wsus_os_search.filtered_updates | default({}) }}"
+        wsus_os_rejected: []
+        wsus_os_accepted: []
+        wsus_os_sql_by_category: []
+        wsus_os_ambiguous: []
+        wsus_os_candidate: []
+        wsus_os_verified: []
+        wsus_os_unclassified: []
+      changed_when: false
+
+    - name: Classify each returned update without installing it
+      ansible.builtin.set_fact:
+        wsus_os_rejected: "{{ wsus_os_rejected + [wsus_view] if wsus_title_rejected else wsus_os_rejected }}"
+        wsus_os_accepted: "{{ wsus_os_accepted + [wsus_view] if not wsus_title_rejected else wsus_os_accepted }}"
+        wsus_os_sql_by_category: "{{ wsus_os_sql_by_category + [wsus_view] if wsus_sql_category else wsus_os_sql_by_category }}"
+        wsus_os_ambiguous: "{{ wsus_os_ambiguous + [wsus_view] if wsus_is_ambiguous else wsus_os_ambiguous }}"
+        wsus_os_verified: "{{ wsus_os_verified + [wsus_view] if wsus_is_verified_os else wsus_os_verified }}"
+        wsus_os_candidate: "{{ wsus_os_candidate + [wsus_view] if wsus_is_candidate_os else wsus_os_candidate }}"
+        wsus_os_unclassified: "{{ wsus_os_unclassified + [wsus_view] if wsus_is_unclassified else wsus_os_unclassified }}"
+      vars:
+        wsus_title: "{{ item.value.title | default('') }}"
+        wsus_title_l: "{{ wsus_title | lower }}"
+        wsus_categories: "{{ item.value.categories | default([]) }}"
+        wsus_categories_l: "{{ wsus_categories | map('lower') | list }}"
+        wsus_categories_text: "{{ wsus_categories_l | join(' ') }}"
+        wsus_title_rejected: "{{ (wsus_sql_title_markers | select('in', wsus_title_l) | list | length) > 0 }}"
+        # Exploratory: any returned category whose name contains 'sql'.
+        wsus_sql_category: "{{ 'sql' in wsus_categories_text }}"
+        wsus_has_categories: "{{ (wsus_categories | length) > 0 }}"
+        wsus_windows_category: "{{ 'windows' in wsus_categories_text }}"
+        wsus_view:
+          guid: "{{ item.key }}"
+          title: "{{ wsus_title }}"
+          kb: "{{ item.value.kb | default([]) }}"
+          categories: "{{ wsus_categories }}"
+          metadata: "{{ item.value }}"
+        # Ambiguous when SQL signals disagree, categories are missing, or title mentions sql without the rejection phrases.
+        wsus_is_ambiguous: >-
+          {{
+            (not wsus_has_categories)
+            or (wsus_title_rejected and not wsus_sql_category)
+            or (wsus_sql_category and not wsus_title_rejected)
+            or (('sql' in wsus_title_l) and not wsus_title_rejected)
+            or (wsus_title_rejected and wsus_windows_category)
+          }}
+        # Positively verified OS requires Windows in a returned category, no SQL signals, and categories present.
+        wsus_is_verified_os: >-
+          {{
+            wsus_has_categories
+            and wsus_windows_category
+            and (not wsus_title_rejected)
+            and (not wsus_sql_category)
+            and (not wsus_is_ambiguous)
+          }}
+        # Candidate OS: classification search hit, not title-rejected, not SQL-by-category, not ambiguous, not yet verified.
+        wsus_is_candidate_os: >-
+          {{
+            (not wsus_title_rejected)
+            and (not wsus_sql_category)
+            and (not wsus_is_ambiguous)
+            and (not wsus_is_verified_os)
+          }}
+        wsus_is_unclassified: >-
+          {{
+            (not wsus_title_rejected)
+            and (not wsus_is_verified_os)
+            and (not wsus_is_candidate_os)
+            and (not wsus_is_ambiguous)
+            and (not wsus_sql_category)
+          }}
+      loop: "{{ wsus_os_updates | dict2items }}"
+      loop_control:
+        label: "{{ item.value.title | default(item.key) }}"
+      changed_when: false
+
+    - name: Display OS discovery counts
+      ansible.builtin.debug:
+        msg:
+          host: "{{ inventory_hostname }}"
+          found_update_count: "{{ wsus_os_search.found_update_count | default(wsus_os_updates | length) }}"
+          filtered_update_count: "{{ wsus_os_filtered_updates | length }}"
+          rejected_sql_title_count: "{{ wsus_os_rejected | length }}"
+          accepted_after_title_filter_count: "{{ wsus_os_accepted | length }}"
+          sql_related_by_category_count: "{{ wsus_os_sql_by_category | length }}"
+          ambiguous_count: "{{ wsus_os_ambiguous | length }}"
+          candidate_os_count: "{{ wsus_os_candidate | length }}"
+          verified_os_count: "{{ wsus_os_verified | length }}"
+          unclassified_count: "{{ wsus_os_unclassified | length }}"
+
+    - name: Display updates rejected by the SQL Server title filter
+      ansible.builtin.debug:
+        var: wsus_os_rejected
+
+    - name: Display updates accepted by the SQL Server title filter
+      ansible.builtin.debug:
+        var: wsus_os_accepted
+
+    - name: Display updates whose returned categories look SQL-related
+      ansible.builtin.debug:
+        var: wsus_os_sql_by_category
+
+    - name: Display ambiguous updates that need review
+      ansible.builtin.debug:
+        var: wsus_os_ambiguous
+
+    - name: Display candidate OS updates that are not positively verified
+      ansible.builtin.debug:
+        var: wsus_os_candidate
+
+    - name: Display positively verified OS updates
+      ansible.builtin.debug:
+        var: wsus_os_verified
+
+    - name: Display unclassified non-SQL updates that are not treated as OS updates
+      ansible.builtin.debug:
+        var: wsus_os_unclassified
+
+    - name: Display filtered updates returned by the search
+      ansible.builtin.debug:
+        var: wsus_os_filtered_updates
+
+    - name: Display complete returned metadata
+      ansible.builtin.debug:
+        var: wsus_os_search_metadata

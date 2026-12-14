@@ -1,0 +1,16 @@
+# Shared survey/runtime inputs for Phase 0 simulated hosts.
+mssql_kb_id: KB5041321
+mssql_sql_product_major_version: "16"
+mssql_servicing_branch: CU
+mssql_target_build: "16.0.4135.4"
+mssql_installer_filename: sqlserver2022-cu.exe
+mssql_installer_sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+mssql_installer_source_location: "C:\\mock\\artifactory\\mssql"
+mssql_require_installer_checksum: true
+change_ticket_id: CHG001
+patch_require_explicit_limit: true
+mssql_report_write_files: true
+mssql_report_dir: /tmp/mssql_phase0_reports
+mssql_pre_patch_reboot_mode: if_required
+mssql_post_patch_reboot_mode: if_required
+mssql_connectivity_recheck_timeout: 5

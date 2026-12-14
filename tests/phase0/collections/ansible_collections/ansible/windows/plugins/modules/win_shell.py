@@ -1,0 +1,135 @@
+#!/usr/bin/python
+# Mock ansible.windows.win_shell for Phase 0 role tests.
+from __future__ import absolute_import, division, print_function
+__metaclass__ = type
+
+import json
+import os
+import re
+
+from ansible.module_utils.basic import AnsibleModule
+from ansible_collections.ansible.windows.plugins.module_utils.phase0_state import (
+    is_installed,
+    mark_installed,
+    pending_cleared,
+    read_json,
+)
+
+
+def current_host():
+    return os.environ.get('PHASE0_HOST') or os.environ.get('INVENTORY_HOSTNAME') or 'unknown'
+
+
+def scenario(hostname):
+    return read_json(hostname, 'scenario', default={}) or {}
+
+
+def pending_payload(hostname, scen):
+    want = bool(scen.get('pending_reboot', False))
+    if pending_cleared(hostname):
+        want = False
+    reasons = ['WU_RebootRequired'] if want else []
+    return {'pending_reboot': want, 'reasons': reasons}
+
+
+def registry_payload(scen):
+    instances = scen.get('instances') or [{
+        'instance_id': 'MSSQL16.MSSQLSERVER',
+        'instance_name': 'MSSQLSERVER',
+        'is_default': True,
+        'service_name': 'MSSQLSERVER',
+        'agent_service_name': 'SQLSERVERAGENT',
+        'registry_version': '16.0.4125.3',
+        'edition': 'Enterprise Edition',
+    }]
+    return {'instances': instances, 'error': None}
+
+
+def current_build(hostname, scen):
+    before = scen.get('build_before', '16.0.4125.3')
+    after = scen.get('build_after', scen.get('target_build', '16.0.4135.4'))
+    if is_installed(hostname) and not scen.get('postcheck_fail', False):
+        return after
+    return before
+
+
+def serverproperty_payload(hostname, scen):
+    build = current_build(hostname, scen)
+    major = int(str(build).split('.')[0])
+    branch = scen.get('servicing_branch', 'CU')
+    update_level = 'CU15' if branch == 'CU' else 'GDR'
+    return {
+        'ok': True,
+        'product_version': build,
+        'product_level': 'RTM',
+        'product_update_level': update_level,
+        'product_update_reference': scen.get('kb_id', 'KB5041321'),
+        'is_clustered': False,
+        'is_hadr_enabled': False,
+        'major_version': major,
+        'servicing_branch_inferred': branch,
+        'server': 'localhost',
+    }
+
+
+def wrapper_payload(hostname, scen):
+    exit_code = int(scen.get('installer_exit_code', 0))
+    if exit_code in (0, 3010):
+        mark_installed(hostname, exit_code)
+    payload = {
+        'ok': True,
+        'exit_code': exit_code,
+        'setup_log_paths': [],
+        'evidence_paths': ['C:\\ProgramData\\AAP\\mssql_patch\\evidence\\mock.txt'],
+        'error': None,
+    }
+    return json.dumps(payload, separators=(',', ':')), exit_code
+
+
+def run_module():
+    module = AnsibleModule(
+        argument_spec=dict(
+            _raw_params=dict(type='str'),
+            free_form=dict(type='str'),
+            executable=dict(type='str'),
+            creates=dict(type='str'),
+            removes=dict(type='str'),
+            chdir=dict(type='str'),
+            stdin=dict(type='str'),
+        ),
+        supports_check_mode=True,
+    )
+    script = module.params.get('_raw_params') or module.params.get('free_form') or ''
+    hostname = current_host()
+    scen = scenario(hostname)
+
+    stdout = ''
+    rc = 0
+
+    if 'RebootPending' in script or 'pending_reboot' in script:
+        stdout = json.dumps(pending_payload(hostname, scen), separators=(',', ':'))
+    elif 'Instance Names\\SQL' in script or 'Instance Names\\\\SQL' in script:
+        stdout = json.dumps(registry_payload(scen), separators=(',', ':'))
+    elif 'SERVERPROPERTY' in script or 'ProductVersion' in script:
+        stdout = json.dumps(serverproperty_payload(hostname, scen), separators=(',', ':'))
+    elif 'Invoke-MssqlPatch' in script or 'InstallerPath' in script:
+        stdout, rc = wrapper_payload(hostname, scen)
+    elif 'Get-PSDrive' in script:
+        stdout = str(int(scen.get('free_disk_mb', 20480)))
+    elif 'Win32_OperatingSystem' in script or 'Win32_ComputerSystem' in script:
+        stdout = json.dumps({
+            'hostname': hostname,
+            'fqdn': hostname + '.lab.local',
+            'os_release': 'Windows Server 2022',
+            'os_build': '20348.1',
+        }, separators=(',', ':'))
+    elif 'sys.databases' in script or 'unexpected_count' in script or 'state_desc' in script:
+        stdout = json.dumps({'ok': True, 'unexpected_count': 0, 'exit_code': 0}, separators=(',', ':'))
+    else:
+        stdout = json.dumps({'ok': True, 'mock': True, 'unmatched': True}, separators=(',', ':'))
+
+    module.exit_json(changed=False, rc=rc, stdout=stdout, stderr='', cmd=script[:200])
+
+
+if __name__ == '__main__':
+    run_module()

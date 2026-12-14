@@ -105,10 +105,11 @@
               else 'warning'
             )
           ),
-          'detail': >-
-            applicable={{ mssql_instances_needing_patch | default([]) | length }},
-            compliant={{ mssql_instances_already_compliant | default([]) | length }},
-            blocked={{ mssql_instances_blocked | default([]) | length }}
+          'detail': (
+            'applicable=' ~ (mssql_instances_needing_patch | default([]) | length | string)
+            ~ ', compliant=' ~ (mssql_instances_already_compliant | default([]) | length | string)
+            ~ ', blocked=' ~ (mssql_instances_blocked | default([]) | length | string)
+          )
         }]
       }}
   when: not (patching_exception_active | default(false) | bool)

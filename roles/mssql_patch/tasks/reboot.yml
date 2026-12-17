@@ -41,10 +41,33 @@
 
 - name: Evaluate maintenance window for reboot authorization
   ansible.builtin.set_fact:
+    mssql_reboot_window_format_ok: >-
+      {{
+        (mssql_window_timestamps_valid | default(false) | bool)
+        and ((mssql_maintenance_window_start | default('') | string | trim | length) > 0)
+        and ((mssql_maintenance_window_end | default('') | string | trim | length) > 0)
+        and (
+          (mssql_maintenance_window_start | string)
+          is match('^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$')
+        )
+        and (
+          (mssql_maintenance_window_end | string)
+          is match('^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$')
+        )
+      }}
     mssql_reboot_window_ok: >-
       {{
-        ((mssql_maintenance_window_start | default('') | string | trim | length) > 0)
+        (mssql_window_timestamps_valid | default(false) | bool)
+        and ((mssql_maintenance_window_start | default('') | string | trim | length) > 0)
         and ((mssql_maintenance_window_end | default('') | string | trim | length) > 0)
+        and (
+          (mssql_maintenance_window_start | string)
+          is match('^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$')
+        )
+        and (
+          (mssql_maintenance_window_end | string)
+          is match('^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$')
+        )
         and (
           (mssql_maintenance_window_start | string)
           <= now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ')
@@ -79,15 +102,22 @@
   tags:
     - reboot
 
-- name: Derive post-phase authorization
+# Any reboot — including pre-patch — requires explicit authorization and a valid window.
+# Pre-patch reboot must not clear an unrelated pending reboot without authorization.
+- name: Derive reboot authorization for this phase
   ansible.builtin.set_fact:
-    mssql_post_reboot_authorized: >-
+    mssql_reboot_phase_authorized: >-
       {{
         (mssql_reboot_authorized | default(false) | bool)
         and (mssql_reboot_window_ok | default(false) | bool)
-        and (mssql_apply_reboot_required | default(false) | bool)
+        and (
+          (mssql_reboot_phase == 'pre')
+          or (
+            (mssql_reboot_phase == 'post')
+            and (mssql_apply_reboot_required | default(false) | bool)
+          )
+        )
       }}
-  when: mssql_reboot_phase == 'post'
   changed_when: false
   tags:
     - reboot
@@ -99,6 +129,7 @@
         (not (mssql_reboot_host_excluded | default(false) | bool))
         and (mssql_reboot_mode_effective != 'never')
         and (mssql_pending_reboot_known | default(false) | bool)
+        and (mssql_reboot_phase_authorized | default(false) | bool)
         and (
           (
             (mssql_reboot_phase == 'pre')
@@ -111,7 +142,6 @@
           )
           or (
             (mssql_reboot_phase == 'post')
-            and (mssql_post_reboot_authorized | default(false) | bool)
             and (
               (mssql_reboot_mode_effective == 'always')
               or (mssql_reboot_mode_effective == 'if_required')
@@ -132,14 +162,14 @@
         if (
           (mssql_reboot_phase == 'post')
           and (mssql_apply_reboot_required | default(false) | bool)
-          and (not (mssql_post_reboot_authorized | default(false) | bool))
+          and (not (mssql_reboot_phase_authorized | default(false) | bool))
         )
         else (
-          'Pending reboot present but pre-patch reboot is disabled (never)'
+          'Pre-patch reboot requested but not authorized; unrelated pending reboot left uncleared'
           if (
             (mssql_reboot_phase == 'pre')
             and (pending_reboot | default(false) | bool)
-            and (mssql_reboot_mode_effective == 'never')
+            and (not (mssql_reboot_phase_authorized | default(false) | bool))
           )
           else (mssql_reboot_followup_reason | default(''))
         )
@@ -150,11 +180,11 @@
       (
         (mssql_reboot_phase == 'post')
         and (mssql_apply_reboot_required | default(false) | bool)
-        and (not (mssql_post_reboot_authorized | default(false) | bool))
+        and (not (mssql_reboot_phase_authorized | default(false) | bool))
       ) or (
         (mssql_reboot_phase == 'pre')
         and (pending_reboot | default(false) | bool)
-        and (mssql_reboot_mode_effective == 'never')
+        and (not (mssql_reboot_phase_authorized | default(false) | bool))
       )
   changed_when: false
   tags:
@@ -255,12 +285,12 @@
         or (
           (mssql_reboot_phase == 'post')
           and (mssql_apply_reboot_required | default(false) | bool)
-          and (not (mssql_post_reboot_authorized | default(false) | bool))
+          and (not (mssql_reboot_phase_authorized | default(false) | bool))
         )
         or (
           (mssql_reboot_phase == 'pre')
           and (pending_reboot | default(false) | bool)
-          and (mssql_reboot_mode_effective == 'never')
+          and (not (mssql_reboot_phase_authorized | default(false) | bool))
         )
       }}
   changed_when: false

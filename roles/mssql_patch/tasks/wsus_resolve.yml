@@ -1,0 +1,327 @@
+---
+# Read-only WSUS resolution for MSSQL. Never installs, downloads, or reboots.
+# Empty search results are never treated as already compliant.
+
+- name: Initialize WSUS resolve facts
+  ansible.builtin.set_fact:
+    mssql_wsus_resolve_status: pending
+    mssql_wsus_resolve_reason: ""
+    mssql_wsus_eligible_updates: []
+    mssql_wsus_selected_update: {}
+    mssql_wsus_update_id: ""
+    mssql_wsus_update_title: ""
+    mssql_wsus_search_ok: false
+  changed_when: false
+  tags:
+    - precheck
+    - wsus
+
+- name: Resolve configured WSUS product categories for this major version
+  ansible.builtin.set_fact:
+    mssql_wsus_categories_effective: >-
+      {{
+        (
+          mssql_wsus_product_categories_by_major[
+            mssql_definition_sql_product_major_version | string
+          ] | default([])
+        )
+        if (
+          (mssql_wsus_product_categories_by_major | default({}) is mapping)
+          and (
+            (mssql_definition_sql_product_major_version | string)
+            in (mssql_wsus_product_categories_by_major | default({}))
+          )
+          and (
+            (
+              mssql_wsus_product_categories_by_major[
+                mssql_definition_sql_product_major_version | string
+              ] | default([]) | length
+            ) > 0
+          )
+        )
+        else (mssql_wsus_product_categories | default([]))
+      }}
+    mssql_wsus_kb_digits: "{{ kb_id | regex_replace('^KB', '') }}"
+    mssql_wsus_title_year: >-
+      {{
+        mssql_wsus_sql_major_year_map[
+          mssql_definition_sql_product_major_version | string
+        ] | default('')
+      }}
+  changed_when: false
+  tags:
+    - precheck
+    - wsus
+
+# Already-compliant is decided only from SQL build evidence, never from an empty WSUS search.
+- name: Short-circuit WSUS resolve when SQL builds are already compliant
+  ansible.builtin.set_fact:
+    mssql_wsus_resolve_status: already_compliant
+    mssql_wsus_resolve_reason: >-
+      SQL instances already at target build (independent of WSUS catalog).
+  when: not (mssql_remediation_required | default(true) | bool)
+  changed_when: false
+  tags:
+    - precheck
+    - wsus
+
+- name: Fail closed when WSUS product categories are not configured
+  ansible.builtin.set_fact:
+    mssql_wsus_resolve_status: failed
+    mssql_wsus_resolve_reason: >-
+      WSUS product categories are not configured for SQL major
+      {{ mssql_definition_sql_product_major_version }}.
+      Populate mssql_wsus_product_categories (or by-major map) only with
+      verified DEV discovery category strings. Empty search is not treated
+      as already compliant.
+  when:
+    - mssql_wsus_resolve_status == 'pending'
+    - (mssql_wsus_categories_effective | default([]) | length) == 0
+  changed_when: false
+  tags:
+    - precheck
+    - wsus
+
+- name: Fail closed when SQL marketing year mapping is missing
+  ansible.builtin.set_fact:
+    mssql_wsus_resolve_status: failed
+    mssql_wsus_resolve_reason: >-
+      No mssql_wsus_sql_major_year_map entry for SQL major
+      {{ mssql_definition_sql_product_major_version }}.
+  when:
+    - mssql_wsus_resolve_status == 'pending'
+    - (mssql_wsus_title_year | default('') | length) == 0
+  changed_when: false
+  tags:
+    - precheck
+    - wsus
+
+- name: Search WSUS for the requested KB (read-only)
+  ansible.windows.win_updates:
+    state: searched
+    category_names: "{{ mssql_wsus_categories_effective }}"
+    accept_list:
+      - "^{{ mssql_wsus_kb_digits }}$"
+      - "^KB{{ mssql_wsus_kb_digits }}$"
+    server_selection: "{{ mssql_wsus_server_selection | default('managed_server') }}"
+    reboot: false
+  register: mssql_wsus_search
+  when:
+    - mssql_wsus_resolve_status == 'pending'
+    - mssql_connectivity_ok | default(false) | bool
+  changed_when: false
+  failed_when: false
+  ignore_unreachable: true
+  tags:
+    - precheck
+    - wsus
+
+- name: Mark WSUS search failed when module did not succeed
+  ansible.builtin.set_fact:
+    mssql_wsus_resolve_status: failed
+    mssql_wsus_resolve_reason: >-
+      WSUS search failed or host became unreachable
+      (failed={{ mssql_wsus_search.failed | default(false) }},
+      unreachable={{ mssql_wsus_search.unreachable | default(false) }},
+      msg={{ mssql_wsus_search.msg | default('') }}).
+  when:
+    - mssql_wsus_resolve_status == 'pending'
+    - >
+      mssql_wsus_search is not defined
+      or (mssql_wsus_search is skipped)
+      or (mssql_wsus_search.failed | default(false) | bool)
+      or (mssql_wsus_search.unreachable | default(false) | bool)
+  changed_when: false
+  tags:
+    - precheck
+    - wsus
+
+- name: Fail closed when WSUS search structure is unexpected
+  ansible.builtin.set_fact:
+    mssql_wsus_resolve_status: failed
+    mssql_wsus_resolve_reason: >-
+      WSUS search did not return the expected updates mapping.
+      This is not treated as zero available updates or already compliant.
+  when:
+    - mssql_wsus_resolve_status == 'pending'
+    - >
+      (mssql_wsus_search.updates is not defined)
+      or (mssql_wsus_search.updates is not mapping)
+  changed_when: false
+  tags:
+    - precheck
+    - wsus
+
+- name: Preserve WSUS search payload after successful structure check
+  ansible.builtin.set_fact:
+    mssql_wsus_search_ok: true
+    mssql_wsus_updates: "{{ mssql_wsus_search.updates }}"
+    mssql_wsus_filtered_updates: "{{ mssql_wsus_search.filtered_updates | default({}) }}"
+  when: mssql_wsus_resolve_status == 'pending'
+  changed_when: false
+  tags:
+    - precheck
+    - wsus
+
+- name: Build candidate list from searched updates
+  ansible.builtin.set_fact:
+    mssql_wsus_candidates: []
+  when: mssql_wsus_resolve_status == 'pending'
+  changed_when: false
+  tags:
+    - precheck
+    - wsus
+
+- name: Evaluate each searched update against exact MSSQL acceptance rules
+  ansible.builtin.set_fact:
+    mssql_wsus_candidates: "{{ mssql_wsus_candidates + [mssql_wsus_view] }}"
+  vars:
+    mssql_wsus_title: "{{ item.value.title | default('') | string }}"
+    mssql_wsus_title_l: "{{ mssql_wsus_title | lower }}"
+    mssql_wsus_categories: "{{ item.value.categories | default([]) }}"
+    mssql_wsus_categories_norm: >-
+      {{ mssql_wsus_categories | map('string') | map('trim') | map('lower') | list }}
+    mssql_wsus_kb_list: "{{ item.value.kb | default([]) }}"
+    mssql_wsus_kb_norm: >-
+      {{
+        mssql_wsus_kb_list
+        | map('string')
+        | map('trim')
+        | map('upper')
+        | map('regex_replace', '^KB', '')
+        | list
+      }}
+    mssql_wsus_kb_exact: "{{ mssql_wsus_kb_digits in mssql_wsus_kb_norm }}"
+    mssql_wsus_title_sql: >-
+      {{
+        (
+          mssql_wsus_sql_title_markers | default([])
+          | map('string')
+          | select('in', (mssql_wsus_title_l | default('')))
+          | list | length
+        ) > 0
+      }}
+    mssql_wsus_category_exact: >-
+      {{
+        (
+          mssql_wsus_categories_effective
+          | map('string')
+          | map('trim')
+          | map('lower')
+          | select('in', mssql_wsus_categories_norm)
+          | list | length
+        ) > 0
+      }}
+    mssql_wsus_title_major: >-
+      {{
+        ('sql server ' ~ (mssql_wsus_title_year | lower)) in mssql_wsus_title_l
+        or ('sqlserver ' ~ (mssql_wsus_title_year | lower)) in mssql_wsus_title_l
+      }}
+    mssql_wsus_title_branch: >-
+      {{
+        (
+          ('cumulative update' in mssql_wsus_title_l)
+          or (mssql_wsus_title_l is match('.*\\bcu[0-9]+\\b.*'))
+          or ('(cu' in mssql_wsus_title_l)
+        )
+        if (mssql_definition_servicing_branch == 'CU')
+        else (
+          ('gdr' in mssql_wsus_title_l)
+          or ('security update' in mssql_wsus_title_l)
+        )
+      }}
+    mssql_wsus_guid_ok: "{{ (item.key | default('') | string | trim | length) > 0 }}"
+    mssql_wsus_title_ok: "{{ (mssql_wsus_title | trim | length) > 0 }}"
+    mssql_wsus_eligible: >-
+      {{
+        mssql_wsus_kb_exact
+        and mssql_wsus_title_sql
+        and mssql_wsus_category_exact
+        and mssql_wsus_title_major
+        and mssql_wsus_title_branch
+        and mssql_wsus_guid_ok
+        and mssql_wsus_title_ok
+        and (not (item.value.installed | default(false) | bool))
+      }}
+    mssql_wsus_view:
+      guid: "{{ item.key }}"
+      title: "{{ mssql_wsus_title }}"
+      kb: "{{ mssql_wsus_kb_list }}"
+      categories: "{{ mssql_wsus_categories }}"
+      installed: "{{ item.value.installed | default(false) | bool }}"
+      kb_exact: "{{ mssql_wsus_kb_exact }}"
+      title_sql: "{{ mssql_wsus_title_sql }}"
+      category_exact: "{{ mssql_wsus_category_exact }}"
+      title_major: "{{ mssql_wsus_title_major }}"
+      title_branch: "{{ mssql_wsus_title_branch }}"
+      eligible: "{{ mssql_wsus_eligible }}"
+  loop: "{{ mssql_wsus_updates | dict2items }}"
+  when:
+    - mssql_wsus_resolve_status == 'pending'
+    - mssql_wsus_eligible | bool
+  changed_when: false
+  tags:
+    - precheck
+    - wsus
+
+- name: Publish eligible WSUS updates
+  ansible.builtin.set_fact:
+    mssql_wsus_eligible_updates: "{{ mssql_wsus_candidates | default([]) }}"
+  when: mssql_wsus_resolve_status == 'pending'
+  changed_when: false
+  tags:
+    - precheck
+    - wsus
+
+- name: Classify WSUS resolve outcome
+  ansible.builtin.set_fact:
+    mssql_wsus_resolve_status: >-
+      {{
+        'ambiguous'
+        if ((mssql_wsus_eligible_updates | default([]) | length) > 1)
+        else (
+          'available'
+          if ((mssql_wsus_eligible_updates | default([]) | length) == 1)
+          else (
+            'already_compliant'
+            if (not (mssql_remediation_required | default(true) | bool))
+            else 'not_available'
+          )
+        )
+      }}
+    mssql_wsus_resolve_reason: >-
+      {{
+        'Multiple WSUS updates matched the exact KB and SQL identity filters'
+        if ((mssql_wsus_eligible_updates | default([]) | length) > 1)
+        else (
+          'Exactly one eligible WSUS update matched the requested KB'
+          if ((mssql_wsus_eligible_updates | default([]) | length) == 1)
+          else (
+            'SQL instances already at target build; WSUS update not required'
+            if (not (mssql_remediation_required | default(true) | bool))
+            else (
+              'WSUS search succeeded but no eligible update matched the requested KB, '
+              ~ 'SQL product identity, major version, and servicing branch. '
+              ~ 'Empty or non-matching WSUS results are not treated as already compliant.'
+            )
+          )
+        )
+      }}
+  when: mssql_wsus_resolve_status == 'pending'
+  changed_when: false
+  tags:
+    - precheck
+    - wsus
+
+- name: Capture the single selected WSUS update
+  ansible.builtin.set_fact:
+    mssql_wsus_selected_update: "{{ mssql_wsus_eligible_updates | first }}"
+    mssql_wsus_update_id: "{{ (mssql_wsus_eligible_updates | first).guid }}"
+    mssql_wsus_update_title: "{{ (mssql_wsus_eligible_updates | first).title }}"
+  when:
+    - mssql_wsus_resolve_status == 'available'
+    - (mssql_wsus_eligible_updates | default([]) | length) == 1
+  changed_when: false
+  tags:
+    - precheck
+    - wsus

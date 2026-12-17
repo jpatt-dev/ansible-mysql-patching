@@ -51,6 +51,7 @@ set +e
 ansible-playbook -i inventory.ini "$ROOT/playbooks/mssql_precheck.yml" \
   --limit h_precheck_ok \
   -e mssql_execute_patch=true \
+  -e mssql_patch_source=executable \
   -e mssql_kb_id=KB5041321 \
   -e mssql_sql_product_major_version=16 \
   -e mssql_servicing_branch=CU \
@@ -94,6 +95,10 @@ if ! compgen -G /tmp/mssql_phase0_fail_gate_reports/*.json >/dev/null; then
   exit 1
 fi
 echo "JOB_FAIL_GATE_OK (rc=${fail_gate_rc}, report present)"
+
+echo "===== Phase 2 WSUS resolve and source selection"
+WSUS_LIMIT='h_wsus_valid,h_wsus_windows_kb,h_wsus_wrong_major,h_wsus_wrong_branch,h_wsus_ambiguous,h_wsus_missing_meta,h_wsus_search_fail,h_wsus_zero,h_wsus_compliant,h_wsus_exec_blocked,h_pre_reboot_unauth,h_invalid_source,h_bad_window'
+ansible-playbook -i inventory.ini test_wsus_phase2.yml --limit "$WSUS_LIMIT"
 
 echo "===== Wrapper unit test note"
 echo "WRAPPER_TEST: run on Windows host via tests/phase0/test_wrapper_exit.ps1 (not executed in WSL)"

@@ -9,6 +9,7 @@
     PHASE0_HOST: "{{ inventory_hostname }}"
   vars:
     mssql_execute_patch: false
+    mssql_patch_source: executable
     mssql_kb_id: KB5041321
     mssql_sql_product_major_version: "16"
     mssql_servicing_branch: CU

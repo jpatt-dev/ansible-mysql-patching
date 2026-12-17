@@ -29,6 +29,8 @@
     - mssql_remediation_eligible | default(false) | bool
     - not (patching_exception_active | default(false) | bool)
     - mssql_remediation_required | default(true) | bool
+    # Phase 2: only the executable path may remediate. WSUS remains resolve-only.
+    - (mssql_patch_source | default('')) == 'executable'
   ignore_unreachable: true
   block:
     - name: Pre-reboot phase

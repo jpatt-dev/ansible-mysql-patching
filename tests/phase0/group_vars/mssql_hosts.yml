@@ -1,4 +1,5 @@
-# Shared survey/runtime inputs for Phase 0 simulated hosts.
+# Shared survey/runtime inputs for Phase 0/2 simulated hosts.
+mssql_patch_source: executable
 mssql_kb_id: KB5041321
 mssql_sql_product_major_version: "16"
 mssql_servicing_branch: CU
@@ -17,3 +18,6 @@ mssql_reboot_authorized: false
 mssql_maintenance_window_start: ""
 mssql_maintenance_window_end: ""
 mssql_connectivity_recheck_timeout: 5
+# Synthetic verified categories for offline WSUS tests only.
+mssql_wsus_product_categories:
+  - SQL Server 2022

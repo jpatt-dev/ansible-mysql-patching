@@ -85,15 +85,20 @@
       {%- else -%}
       {%- set o = ['failed', 'PATCH_INSTALL_FAILED', ('Patch apply failed: ' ~ fail_text) | trim] -%}
       {%- endif -%}
-      {%- elif pre in ['blocked', 'failed'] or pstat == 'blocked' or not (mssql_remediation_eligible | default(false) | bool) -%}
+      {%- elif pre in ['blocked', 'failed'] or pstat == 'blocked' -%}
       {%- set o = ['blocked', 'PRECHECK_BLOCKED', 'Precheck blocked remediation' ~ ((': ' ~ gates) if gates else '')] -%}
       {%- elif not execute -%}
-      {%- if mssql_discovery_status | default('') == 'already_compliant' -%}
+      {%- if (mssql_wsus_resolve_status | default('')) == 'already_compliant' or mssql_discovery_status | default('') == 'already_compliant' -%}
       {%- set o = ['already_compliant', 'ALREADY_AT_TARGET_BUILD', 'Targeted SQL instances already at target build'] -%}
+      {%- elif (mssql_patch_source | default('')) == 'wsus' and (mssql_wsus_resolve_status | default('')) == 'available' -%}
+      {%- set o = ['unknown', 'PRECHECK_READY', 'WSUS update resolved; remediation not executed in precheck mode'] -%}
       {%- else -%}
       {%- set o = ['unknown', 'PRECHECK_READY', 'Precheck passed; remediation not executed in precheck mode'] -%}
       {%- endif -%}
+      {%- elif not (mssql_remediation_eligible | default(false) | bool) -%}
+      {%- set o = ['blocked', 'PRECHECK_BLOCKED', 'Precheck blocked remediation' ~ ((': ' ~ gates) if gates else '')] -%}
       {%- elif stage_status | default('') == 'failed' -%}
+
       {%- set o = ['failed', 'STAGING_FAILED', mssql_stage_failure_reason | default('Installer staging failed') | trim] -%}
       {%- elif pstat == 'failed' -%}
       {%- set o = ['failed', 'PATCH_INSTALL_FAILED', fail_text | default('SQL patch installation failed', true) | trim] -%}
@@ -162,6 +167,7 @@
       sql_product_major_version: "{{ mssql_patch_definition.sql_product_major_version | default('') }}"
       servicing_branch: "{{ mssql_patch_definition.servicing_branch | default('') }}"
       target_build: "{{ mssql_definition_target_build | default('') }}"
+      patch_source: "{{ mssql_patch_source | default('') }}"
       installer_filename: "{{ mssql_patch_definition.installer.filename | default('') }}"
       installer_sha256: "{{ mssql_patch_definition.installer.checksum.value | default('') }}"
       instances_targeted: "{{ mssql_instances_targeted | default([]) | map(attribute='instance_name') | list }}"
@@ -171,6 +177,10 @@
       post_instance_results: "{{ mssql_post_instance_results | default([]) }}"
       installer_return_code: "{{ mssql_installer_return_code | default('not_available') }}"
       installer_result_normalized: "{{ mssql_installer_result_normalized | default('not_available') }}"
+      wsus_resolve_status: "{{ mssql_wsus_resolve_status | default('n/a') }}"
+      wsus_resolve_reason: "{{ mssql_wsus_resolve_reason | default('') }}"
+      wsus_update_id: "{{ mssql_wsus_update_id | default('') }}"
+      wsus_update_title: "{{ mssql_wsus_update_title | default('') }}"
       failure_reason: "{{ mssql_failure_reason | default(mssql_apply_readiness_reason | default('')) }}"
       setup_log_paths: "{{ mssql_setup_log_paths | default([]) }}"
       evidence_paths: "{{ mssql_evidence_paths | default([]) }}"

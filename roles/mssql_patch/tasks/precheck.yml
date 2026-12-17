@@ -222,7 +222,7 @@
   tags:
     - precheck
 
-- name: Gate — installer source configured
+- name: Gate — installer source configured (executable source only)
   ansible.builtin.set_fact:
     mssql_precheck_gates: >-
       {{
@@ -247,12 +247,14 @@
           )
         }]
       }}
-  when: not (patching_exception_active | default(false) | bool)
+  when:
+    - not (patching_exception_active | default(false) | bool)
+    - (mssql_patch_source | default('')) == 'executable'
   changed_when: false
   tags:
     - precheck
 
-- name: Gate — checksum policy
+- name: Gate — checksum policy (executable source only)
   ansible.builtin.set_fact:
     mssql_precheck_gates: >-
       {{
@@ -276,7 +278,9 @@
           )
         }]
       }}
-  when: not (patching_exception_active | default(false) | bool)
+  when:
+    - not (patching_exception_active | default(false) | bool)
+    - (mssql_patch_source | default('')) == 'executable'
   changed_when: false
   tags:
     - precheck
@@ -396,27 +400,6 @@
   tags:
     - precheck
 
-- name: Derive overall precheck_status
-  ansible.builtin.set_fact:
-    precheck_status: >-
-      {{
-        'failed'
-        if ((mssql_precheck_gates | selectattr('status', 'equalto', 'failed') | list | length) > 0)
-        else (
-          'blocked'
-          if ((mssql_precheck_gates | selectattr('status', 'equalto', 'blocked') | list | length) > 0)
-          else (
-            'warning'
-            if ((mssql_precheck_gates | selectattr('status', 'equalto', 'warning') | list | length) > 0)
-            else 'passed'
-          )
-        )
-      }}
-  when: not (patching_exception_active | default(false) | bool)
-  changed_when: false
-  tags:
-    - precheck
-
 - name: Capture pre-build summary
   ansible.builtin.set_fact:
     mssql_pre_builds: >-
@@ -455,6 +438,84 @@
   tags:
     - precheck
 
+- name: Resolve WSUS update candidacy (read-only)
+  ansible.builtin.include_tasks: wsus_resolve.yml
+  when:
+    - not (patching_exception_active | default(false) | bool)
+    - (mssql_patch_source | default('')) == 'wsus'
+    - mssql_connectivity_ok | default(false) | bool
+  tags:
+    - precheck
+
+- name: Gate — WSUS resolve outcome
+  ansible.builtin.set_fact:
+    mssql_precheck_gates: >-
+      {{
+        mssql_precheck_gates + [{
+          'id': 'wsus_resolve',
+          'status': (
+            'passed'
+            if (mssql_wsus_resolve_status | default('') in ['available', 'already_compliant'])
+            else (
+              'failed'
+              if (mssql_wsus_resolve_status | default('') == 'failed')
+              else 'blocked'
+            )
+          ),
+          'detail': (
+            (mssql_wsus_resolve_status | default('n/a'))
+            ~ ': '
+            ~ (mssql_wsus_resolve_reason | default(''))
+          )
+        }]
+      }}
+  when:
+    - not (patching_exception_active | default(false) | bool)
+    - (mssql_patch_source | default('')) == 'wsus'
+  changed_when: false
+  tags:
+    - precheck
+
+- name: Gate — WSUS remediation remains blocked in Phase 2
+  ansible.builtin.set_fact:
+    mssql_precheck_gates: >-
+      {{
+        mssql_precheck_gates + [{
+          'id': 'wsus_remediation',
+          'status': 'blocked',
+          'detail': 'WSUS remediation is not enabled in this phase (resolve/precheck only); mssql_execute_patch=true cannot install via WSUS yet'
+        }]
+      }}
+  when:
+    - not (patching_exception_active | default(false) | bool)
+    - (mssql_patch_source | default('')) == 'wsus'
+    - mssql_execute_patch | default(false) | bool
+    - mssql_remediation_required | default(true) | bool
+  changed_when: false
+  tags:
+    - precheck
+
+- name: Derive overall precheck_status
+  ansible.builtin.set_fact:
+    precheck_status: >-
+      {{
+        'failed'
+        if ((mssql_precheck_gates | selectattr('status', 'equalto', 'failed') | list | length) > 0)
+        else (
+          'blocked'
+          if ((mssql_precheck_gates | selectattr('status', 'equalto', 'blocked') | list | length) > 0)
+          else (
+            'warning'
+            if ((mssql_precheck_gates | selectattr('status', 'equalto', 'warning') | list | length) > 0)
+            else 'passed'
+          )
+        )
+      }}
+  when: not (patching_exception_active | default(false) | bool)
+  changed_when: false
+  tags:
+    - precheck
+
 - name: Set mssql_remediation_eligible
   ansible.builtin.set_fact:
     mssql_remediation_eligible: >-
@@ -470,20 +531,21 @@
           (pending_reboot | default(false) | bool)
           and (mssql_remediation_required | default(true) | bool)
         )
+        and (mssql_patch_source | default('')) == 'executable'
       }}
   changed_when: false
   tags:
     - precheck
-
-
 
 - name: Precheck summary
   ansible.builtin.debug:
     msg: >-
       precheck host={{ inventory_hostname }}
       status={{ precheck_status }}
+      source={{ mssql_patch_source | default('') }}
       eligible={{ mssql_remediation_eligible }}
       remediation_required={{ mssql_remediation_required }}
+      wsus_status={{ mssql_wsus_resolve_status | default('n/a') }}
       execute_patch={{ mssql_execute_patch | default(false) }}
       not_applicable={{ mssql_instances_not_applicable | default([]) | length }}
   changed_when: false

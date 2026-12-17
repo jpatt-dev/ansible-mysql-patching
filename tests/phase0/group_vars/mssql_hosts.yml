@@ -18,6 +18,8 @@ mssql_reboot_authorized: false
 mssql_maintenance_window_start: ""
 mssql_maintenance_window_end: ""
 mssql_connectivity_recheck_timeout: 5
-# Synthetic verified categories for offline WSUS tests only.
-mssql_wsus_product_categories:
-  - SQL Server 2022
+# Synthetic verified major→category mapping for offline WSUS tests only.
+# Production defaults keep this empty until DEV metadata is available.
+mssql_wsus_product_categories_by_major:
+  "16":
+    - SQL Server 2022

@@ -97,7 +97,7 @@ fi
 echo "JOB_FAIL_GATE_OK (rc=${fail_gate_rc}, report present)"
 
 echo "===== Phase 2 WSUS resolve and source selection"
-WSUS_LIMIT='h_wsus_valid,h_wsus_windows_kb,h_wsus_wrong_major,h_wsus_wrong_branch,h_wsus_ambiguous,h_wsus_missing_meta,h_wsus_search_fail,h_wsus_zero,h_wsus_compliant,h_wsus_exec_blocked,h_pre_reboot_unauth,h_invalid_source,h_bad_window'
+WSUS_LIMIT='h_wsus_valid,h_wsus_windows_kb,h_wsus_wrong_major,h_wsus_wrong_branch,h_wsus_ambiguous,h_wsus_extra_unexpected,h_wsus_missing_meta,h_wsus_malformed_meta,h_wsus_search_fail,h_wsus_search_partial,h_wsus_zero,h_wsus_branch_ambiguous,h_wsus_compliant,h_wsus_compliant_probe_fail,h_wsus_exec_blocked,h_pre_reboot_unauth,h_invalid_source,h_bad_window'
 ansible-playbook -i inventory.ini test_wsus_phase2.yml --limit "$WSUS_LIMIT"
 
 echo "===== Wrapper unit test note"

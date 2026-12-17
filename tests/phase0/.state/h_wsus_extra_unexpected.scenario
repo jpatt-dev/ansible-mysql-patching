@@ -1,0 +1,35 @@
+{
+    "build_after": "16.0.4135.4",
+    "build_before": "16.0.4125.3",
+    "free_disk_mb": 20480,
+    "installer_sha256": "",
+    "kb_id": "KB5041321",
+    "pending_reboot": false,
+    "servicing_branch": "CU",
+    "target_build": "16.0.4135.4",
+    "wsus_return_all": true,
+    "wsus_updates": [
+        {
+            "categories": [
+                "SQL Server 2022"
+            ],
+            "id": "55555555-5555-5555-5555-555555555555",
+            "installed": false,
+            "kb": [
+                "5041321"
+            ],
+            "title": "Cumulative Update 15 for SQL Server 2022 (KB5041321)"
+        },
+        {
+            "categories": [
+                "Windows Server 2022"
+            ],
+            "id": "66666666-6666-6666-6666-666666666666",
+            "installed": false,
+            "kb": [
+                "5041321"
+            ],
+            "title": "2024-01 Cumulative Update for Windows Server 2022 (KB5041321)"
+        }
+    ]
+}

@@ -424,6 +424,7 @@
       {{
         not (
           ((mssql_instances_targeted | default([]) | length) > 0)
+          and ((mssql_instances_blocked | default([]) | length) == 0)
           and (
             (
               mssql_instances_targeted | default([])

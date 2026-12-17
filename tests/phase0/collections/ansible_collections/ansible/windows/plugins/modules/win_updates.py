@@ -21,6 +21,9 @@ def scenario(hostname):
 def kb_matches(accept_list, kb_values):
     if not accept_list:
         return True
+    # Malformed kb (string/null) cannot match accept_list filters.
+    if isinstance(kb_values, str) or not isinstance(kb_values, (list, tuple)):
+        return False
     norm = []
     for kb in kb_values or []:
         text = str(kb).strip().upper()
@@ -44,11 +47,41 @@ def kb_matches(accept_list, kb_values):
 def category_matches(category_names, update_categories):
     if not category_names:
         return False
+    if isinstance(update_categories, str) or not isinstance(update_categories, (list, tuple)):
+        return False
     wanted = [str(c).strip().lower() for c in category_names]
     have = [str(c).strip().lower() for c in (update_categories or [])]
     if '*' in wanted:
         return True
     return any(c in have for c in wanted)
+
+
+def build_update_payload(item, preserve_raw=False):
+    guid = item.get('id') or item.get('guid')
+    if not guid:
+        return None, None
+    if preserve_raw:
+        payload = {
+            'title': item['title'] if 'title' in item else None,
+            'kb': item['kb'] if 'kb' in item else None,
+            'categories': item['categories'] if 'categories' in item else None,
+            'downloaded': False,
+            'id': str(guid),
+        }
+        if 'installed' in item:
+            payload['installed'] = item.get('installed')
+        # Omit installed entirely when scenario wants missing key.
+        return str(guid), payload
+
+    payload = {
+        'title': item.get('title', ''),
+        'kb': item.get('kb', []),
+        'categories': item.get('categories', []),
+        'installed': bool(item.get('installed', False)),
+        'downloaded': False,
+        'id': str(guid),
+    }
+    return str(guid), payload
 
 
 def run_module():
@@ -74,8 +107,8 @@ def run_module():
     if state != 'searched':
         module.fail_json(msg='Phase 2 mock win_updates only supports state=searched')
 
-    if scen.get('wsus_search_fail'):
-        module.fail_json(msg=scen.get('wsus_search_error', 'mock WSUS search failure'))
+    if module.params.get('server_selection') != 'managed_server':
+        module.fail_json(msg='Phase 2 mock requires server_selection=managed_server')
 
     updates = {}
     raw_updates = scen.get('wsus_updates')
@@ -99,23 +132,30 @@ def run_module():
 
     accept_list = module.params.get('accept_list') or []
     category_names = module.params.get('category_names') or []
+    bypass_filters = bool(scen.get('wsus_return_all', False))
+    preserve_raw = bool(scen.get('wsus_preserve_raw_meta', False))
 
     for item in raw_updates:
-        if not category_matches(category_names, item.get('categories')):
-            continue
-        if not kb_matches(accept_list, item.get('kb')):
-            continue
-        guid = item.get('id') or item.get('guid')
+        if not bypass_filters:
+            if not category_matches(category_names, item.get('categories')):
+                continue
+            if not kb_matches(accept_list, item.get('kb')):
+                continue
+        guid, payload = build_update_payload(item, preserve_raw=preserve_raw)
         if not guid:
             continue
-        updates[str(guid)] = {
-            'title': item.get('title', ''),
-            'kb': item.get('kb', []),
-            'categories': item.get('categories', []),
-            'installed': bool(item.get('installed', False)),
-            'downloaded': False,
-            'id': str(guid),
+        updates[guid] = payload
+
+    if scen.get('wsus_search_fail'):
+        # Failed search may still carry a partial updates mapping; callers must
+        # not treat that as a successful empty/partial catalog result.
+        fail_kwargs = {
+            'msg': scen.get('wsus_search_error', 'mock WSUS search failure'),
         }
+        if scen.get('wsus_search_partial_updates'):
+            fail_kwargs['updates'] = updates
+            fail_kwargs['found_update_count'] = len(updates)
+        module.fail_json(**fail_kwargs)
 
     module.exit_json(
         changed=False,

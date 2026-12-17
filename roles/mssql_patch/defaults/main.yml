@@ -23,18 +23,10 @@ mssql_require_installer_checksum: true
 mssql_staging_dir: 'C:\ProgramData\AAP\mssql_patch\staging'
 mssql_evidence_dir: 'C:\ProgramData\AAP\mssql_patch\evidence'
 
-# WSUS product categories. Populate only with verified category strings from DEV discovery.
-# Empty fails closed for source=wsus. Do not guess Microsoft catalog names.
-mssql_wsus_product_categories: []
-# Optional major-version override map, e.g. {"16": ["SQL Server 2022"]}. Takes precedence
-# when the requested major key is present and non-empty.
+# Verified WSUS product categories keyed by SQL ProductMajorVersion string.
+# Empty until DEV discovery supplies real category strings. No generic fallback.
+# Example once verified: {"16": ["SQL Server 2022"]}
 mssql_wsus_product_categories_by_major: {}
-mssql_wsus_server_selection: managed_server
-# Title markers required (case-insensitive) for positive SQL product identification.
-mssql_wsus_sql_title_markers:
-  - sql server
-  - sqlserver
-  - mssql
 # Marketing year used in update titles for the requested ProductMajorVersion.
 mssql_wsus_sql_major_year_map:
   "13": "2016"

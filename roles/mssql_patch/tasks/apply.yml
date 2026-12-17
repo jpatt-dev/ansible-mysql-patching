@@ -45,36 +45,11 @@
   tags:
     - apply
 
-- name: Check pending reboot before apply
-  ansible.windows.win_shell: |
-    $pending = $false
-    $reasons = @()
-    $cbs = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending'
-    $wu = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired'
-    $sm = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager'
-    if (Test-Path $cbs) { $pending = $true; $reasons += 'CBS_RebootPending' }
-    if (Test-Path $wu) { $pending = $true; $reasons += 'WU_RebootRequired' }
-    try {
-      $pv = (Get-ItemProperty -Path $sm -Name PendingFileRenameOperations -ErrorAction SilentlyContinue).PendingFileRenameOperations
-      if ($pv) { $pending = $true; $reasons += 'PendingFileRenameOperations' }
-    } catch {}
-    @{ pending_reboot = $pending; reasons = $reasons } | ConvertTo-Json -Compress
-  register: mssql_pending_reboot_raw
+- name: Re-check pending reboot before apply
+  ansible.builtin.include_tasks: pending_reboot.yml
   when:
     - not (mssql_apply_blocked | default(false) | bool)
     - not (patch_status | default('') in ['already_compliant', 'failed'])
-  changed_when: false
-  failed_when: false
-  tags:
-    - apply
-
-- name: Set pending_reboot fact before apply
-  ansible.builtin.set_fact:
-    pending_reboot: "{{ (mssql_pending_reboot_raw.stdout | default('{}') | from_json).pending_reboot | default(false) | bool }}"
-  when:
-    - mssql_pending_reboot_raw is defined
-    - not (mssql_pending_reboot_raw is skipped)
-  changed_when: false
   tags:
     - apply
 
@@ -159,13 +134,29 @@
   tags:
     - apply
 
+- name: Block apply when pending reboot status is unknown
+  ansible.builtin.set_fact:
+    mssql_apply_readiness_blocked: true
+    patch_status: blocked
+    mssql_apply_readiness_reason: >-
+      Pending reboot status unknown — remediation blocked.
+  when:
+    - not (mssql_apply_blocked | default(false) | bool)
+    - not (patch_status | default('') in ['already_compliant', 'failed'])
+    - not (mssql_pending_reboot_known | default(false) | bool)
+  changed_when: false
+  tags:
+    - apply
+
 - name: Block apply when pending reboot remains
   ansible.builtin.set_fact:
     mssql_apply_readiness_blocked: true
     patch_status: blocked
-    mssql_apply_readiness_reason: Pending reboot must be cleared before SQL patch install.
+    mssql_apply_readiness_reason: >-
+      Pending reboot must be cleared by the owning patch cycle before SQL patch install.
   when:
     - not (mssql_apply_blocked | default(false) | bool)
+    - not (mssql_apply_readiness_blocked | default(false) | bool)
     - not (patch_status | default('') in ['already_compliant', 'failed'])
     - pending_reboot | default(false) | bool
   changed_when: false

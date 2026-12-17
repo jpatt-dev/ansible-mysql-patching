@@ -1,5 +1,5 @@
 ---
-# Phase 0: exercise the REAL mssql_patch role with mocked ansible.windows modules.
+# Phase 0/1: exercise the REAL mssql_patch role with mocked ansible.windows modules.
 # Business logic under test comes from roles/mssql_patch/tasks/*.yml — not duplicated mocks.
 
 - name: Phase 0 — real role against simulated Windows hosts
@@ -13,7 +13,6 @@
     mssql_execute_patch: true
     scenarios:
       h_precheck_ok:
-        # Covered by separate precheck playbook test; keep as compliant dry path.
         build_before: "16.0.4135.4"
         build_after: "16.0.4135.4"
         pending_reboot: false
@@ -43,6 +42,12 @@
         build_after: "16.0.4135.4"
         pending_reboot: false
         installer_exit_code: 1603
+      h_stage_fail:
+        build_before: "16.0.4125.3"
+        build_after: "16.0.4135.4"
+        pending_reboot: false
+        stage_fail: true
+        installer_exit_code: 3010
       h_stage_fail_pending:
         build_before: "16.0.4125.3"
         build_after: "16.0.4135.4"
@@ -55,6 +60,35 @@
         pending_reboot: false
         installer_exit_code: 0
         postcheck_fail: true
+      h_probe_fail:
+        build_before: "16.0.4125.3"
+        build_after: "16.0.4135.4"
+        pending_reboot: false
+        probe_fail: true
+        probe_error: "mock SERVERPROPERTY probe failure"
+        installer_exit_code: 0
+      h_unknown_version:
+        build_before: "16.0.4125.3"
+        build_after: "16.0.4135.4"
+        pending_reboot: false
+        unknown_version: true
+        installer_exit_code: 0
+      h_clustered:
+        build_before: "16.0.4125.3"
+        build_after: "16.0.4135.4"
+        pending_reboot: false
+        cluster_service_present: true
+        installer_exit_code: 0
+      h_pending_malformed:
+        build_before: "16.0.4125.3"
+        build_after: "16.0.4135.4"
+        pending_reboot_malformed: true
+        installer_exit_code: 0
+      h_reboot_unauthorized:
+        build_before: "16.0.4125.3"
+        build_after: "16.0.4135.4"
+        pending_reboot: false
+        installer_exit_code: 3010
   pre_tasks:
     - name: Ensure Phase 0 state directory exists
       ansible.builtin.file:
@@ -124,6 +158,8 @@
           reboot_count={{ phase0_reboot_count }}
           installer_rc={{ mssql_installer_return_code | default('n/a') }}
           normalized={{ mssql_installer_result_normalized | default('n/a') }}
+          pending_known={{ mssql_pending_reboot_known | default(false) }}
+          topology_blocked={{ mssql_topology_blocked | default(false) }}
 
     - name: Assert already-compliant (no pending)
       ansible.builtin.assert:
@@ -160,7 +196,7 @@
         quiet: true
       when: inventory_hostname == 'h_install_rc0'
 
-    - name: Assert installer RC 3010 path
+    - name: Assert installer RC 3010 path with authorized reboot
       ansible.builtin.assert:
         that:
           - patch_attempted | bool
@@ -185,15 +221,28 @@
         quiet: true
       when: inventory_hostname == 'h_install_rc1603'
 
-    - name: Assert staging failure with pending reboot does not duplicate reboot
+    - name: Assert staging failure without pending reboot
       ansible.builtin.assert:
         that:
           - (stage_status | default('')) == 'failed'
           - not (patch_attempted | default(false) | bool)
-          - pre_reboot_performed | bool
+          - not (pre_reboot_performed | default(false) | bool)
           - not (post_reboot_performed | default(false) | bool)
-          - (phase0_reboot_count | int) == 1
+          - (phase0_reboot_count | int) == 0
           - mssql_host_result.result == 'failed'
+        quiet: true
+      when: inventory_hostname == 'h_stage_fail'
+
+    - name: Assert pending reboot blocks remediation and does not reboot
+      ansible.builtin.assert:
+        that:
+          - precheck_status | default('') == 'blocked'
+          - not (mssql_remediation_eligible | default(false) | bool)
+          - not (patch_attempted | default(false) | bool)
+          - not (pre_reboot_performed | default(false) | bool)
+          - not (post_reboot_performed | default(false) | bool)
+          - (phase0_reboot_count | int) == 0
+          - mssql_host_result.result == 'blocked'
         quiet: true
       when: inventory_hostname == 'h_stage_fail_pending'
 
@@ -207,6 +256,65 @@
           - not (mssql_host_result.patched | default(false) | bool)
         quiet: true
       when: inventory_hostname == 'h_postcheck_fail'
+
+    - name: Assert failed SQL probe blocks and is not out_of_scope
+      ansible.builtin.assert:
+        that:
+          - precheck_status | default('') == 'blocked'
+          - not (mssql_remediation_eligible | default(false) | bool)
+          - not (patch_attempted | default(false) | bool)
+          - (mssql_instances_blocked | default([]) | length) > 0
+          - (mssql_instances | default([]) | selectattr('applicability.status', 'equalto', 'out_of_scope') | list | length) == 0
+          - mssql_host_result.result == 'blocked'
+        quiet: true
+      when: inventory_hostname == 'h_probe_fail'
+
+    - name: Assert unknown SQL version blocks remediation
+      ansible.builtin.assert:
+        that:
+          - precheck_status | default('') == 'blocked'
+          - not (mssql_remediation_eligible | default(false) | bool)
+          - not (patch_attempted | default(false) | bool)
+          - (mssql_instances_blocked | default([]) | length) > 0
+          - mssql_host_result.result == 'blocked'
+        quiet: true
+      when: inventory_hostname == 'h_unknown_version'
+
+    - name: Assert clustered configuration blocks remediation
+      ansible.builtin.assert:
+        that:
+          - mssql_topology_blocked | bool
+          - precheck_status | default('') == 'blocked'
+          - not (mssql_remediation_eligible | default(false) | bool)
+          - not (patch_attempted | default(false) | bool)
+          - mssql_host_result.result == 'blocked'
+        quiet: true
+      when: inventory_hostname == 'h_clustered'
+
+    - name: Assert malformed pending reboot blocks remediation
+      ansible.builtin.assert:
+        that:
+          - not (mssql_pending_reboot_known | default(false) | bool)
+          - mssql_pending_reboot_status | default('') == 'unknown'
+          - precheck_status | default('') == 'blocked'
+          - not (mssql_remediation_eligible | default(false) | bool)
+          - not (patch_attempted | default(false) | bool)
+          - mssql_host_result.result == 'blocked'
+        quiet: true
+      when: inventory_hostname == 'h_pending_malformed'
+
+    - name: Assert reboot required but unauthorized does not reboot
+      ansible.builtin.assert:
+        that:
+          - patch_attempted | bool
+          - mssql_installer_return_code | int == 3010
+          - mssql_installer_result_normalized == 'reboot_required'
+          - not (post_reboot_performed | default(false) | bool)
+          - (phase0_reboot_count | int) == 0
+          - manual_followup_required | default(false) | bool
+          - mssql_host_result.result == 'degraded'
+        quiet: true
+      when: inventory_hostname == 'h_reboot_unauthorized'
 
 - name: Phase 0 — aggregate reporting (production tasks)
   hosts: mssql_hosts
@@ -225,3 +333,12 @@
       ansible.builtin.include_role:
         name: mssql_patch
         tasks_from: report_write.yml
+
+    - name: Assert failed and blocked hosts are present in reports
+      ansible.builtin.assert:
+        that:
+          - mssql_patch_summary.result_counts.failed | default(0) | int >= 1
+          - mssql_patch_summary.result_counts.blocked | default(0) | int >= 1
+          - mssql_patch_summary.systems_patched | int >= 1
+        quiet: true
+      run_once: true

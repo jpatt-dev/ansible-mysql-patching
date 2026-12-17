@@ -73,7 +73,7 @@
   tags:
     - precheck
 
-- name: Gate — topology AG/FCI
+- name: Gate — topology AG/FCI/cluster/unknown
   ansible.builtin.set_fact:
     mssql_precheck_gates: >-
       {{
@@ -81,9 +81,13 @@
           'id': 'topology',
           'status': (mssql_topology_blocked | default(false) | bool) | ternary('blocked', 'passed'),
           'detail': (
-            'AG/FCI detected — remediation blocked'
-            if (mssql_topology_blocked | default(false) | bool)
-            else 'standalone'
+            'topology unknown — remediation blocked'
+            if (mssql_topology_unknown | default(false) | bool)
+            else (
+              'AG/FCI/cluster service detected — remediation blocked'
+              if (mssql_topology_blocked | default(false) | bool)
+              else 'standalone'
+            )
           )
         }]
       }}
@@ -171,14 +175,44 @@
   tags:
     - precheck
 
-- name: Gate — pending reboot
+- name: Gate — pending reboot blocks hosts that still need remediation
   ansible.builtin.set_fact:
     mssql_precheck_gates: >-
       {{
         mssql_precheck_gates + [{
           'id': 'pending_reboot',
-          'status': (pending_reboot | default(false) | bool) | ternary('warning', 'passed'),
-          'detail': (pending_reboot | default(false) | bool) | ternary('pending reboot detected', 'no pending reboot')
+          'status': (
+            'blocked'
+            if (not (mssql_pending_reboot_known | default(false) | bool))
+            else (
+              'blocked'
+              if (
+                (pending_reboot | default(false) | bool)
+                and ((mssql_instances_needing_patch | default([]) | length) > 0)
+              )
+              else (
+                'warning'
+                if (pending_reboot | default(false) | bool)
+                else 'passed'
+              )
+            )
+          ),
+          'detail': (
+            'pending reboot status unknown — remediation blocked'
+            if (not (mssql_pending_reboot_known | default(false) | bool))
+            else (
+              'pending reboot detected — clear via owning patch cycle before MSSQL remediation'
+              if (
+                (pending_reboot | default(false) | bool)
+                and ((mssql_instances_needing_patch | default([]) | length) > 0)
+              )
+              else (
+                'pending reboot present; no MSSQL remediation required'
+                if (pending_reboot | default(false) | bool)
+                else 'no pending reboot'
+              )
+            )
+          )
         }]
       }}
   when:
@@ -429,11 +463,19 @@
         and (precheck_status | default('') in ['passed', 'warning'])
         and not (mssql_topology_blocked | default(false) | bool)
         and not (mssql_instance_scope_blocked | default(false) | bool)
+        and ((mssql_instances_blocked | default([]) | length) == 0)
         and ((mssql_instances_not_applicable | default([]) | length) == 0)
+        and (mssql_pending_reboot_known | default(false) | bool)
+        and not (
+          (pending_reboot | default(false) | bool)
+          and (mssql_remediation_required | default(true) | bool)
+        )
       }}
   changed_when: false
   tags:
     - precheck
+
+
 
 - name: Precheck summary
   ansible.builtin.debug:

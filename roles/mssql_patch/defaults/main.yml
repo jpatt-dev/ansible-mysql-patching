@@ -18,6 +18,15 @@ mssql_require_installer_checksum: true
 mssql_staging_dir: 'C:\ProgramData\AAP\mssql_patch\staging'
 mssql_evidence_dir: 'C:\ProgramData\AAP\mssql_patch\evidence'
 
+# Explicit Limit remains required while playbooks use hosts: mssql_hosts.
+# For a future hosts: all migration into a client Windows repo:
+#   - Keep patch_require_explicit_limit: true
+#   - Replace the mssql_hosts unsafe entry with client inventory group names that
+#     must never be selected as a Limit (for example windows_all).
+#   - Use a dedicated AAP inventory whose membership is only approved MSSQL hosts,
+#     so hosts: all still cannot reach non-SQL systems outside that inventory.
+#   - Do not weaken Limit validation; inventory membership is an additional control,
+#     not a replacement for an explicit Limit.
 patch_require_explicit_limit: true
 patch_unsafe_targets:
   - all
@@ -50,8 +59,14 @@ mssql_require_sql_agent: false
 
 mssql_sqlcmd_path: sqlcmd
 
-mssql_pre_patch_reboot_mode: if_required
+# Pre-patch reboot defaults to never so this role does not clear a pending reboot
+# that belongs to another patch cycle. Pending reboot blocks MSSQL remediation.
+mssql_pre_patch_reboot_mode: never
 mssql_post_patch_reboot_mode: if_required
+# Post-patch reboot also requires mssql_reboot_authorized and an active window.
+mssql_reboot_authorized: false
+mssql_maintenance_window_start: ""
+mssql_maintenance_window_end: ""
 mssql_reboot_timeout: 3600
 mssql_pre_reboot_delay: 60
 mssql_post_reboot_delay: 60

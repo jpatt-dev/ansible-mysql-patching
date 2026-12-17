@@ -1,0 +1,4 @@
+# Authorized post-patch reboot for the RC 3010 success path.
+mssql_reboot_authorized: true
+mssql_maintenance_window_start: "2020-01-01T00:00:00Z"
+mssql_maintenance_window_end: "2099-12-31T23:59:59Z"

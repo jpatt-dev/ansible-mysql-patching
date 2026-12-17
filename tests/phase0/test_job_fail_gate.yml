@@ -1,0 +1,89 @@
+---
+# Confirm reporting completes before the production patch playbook fail gate.
+
+- name: Phase 1 — host lifecycle for fail-gate host
+  hosts: h_install_rc1603
+  gather_facts: false
+  environment:
+    PHASE0_STATE_DIR: "{{ playbook_dir }}/.state"
+    PHASE0_HOST: "{{ inventory_hostname }}"
+  vars:
+    mssql_execute_patch: true
+  pre_tasks:
+    - name: Ensure state dir
+      ansible.builtin.file:
+        path: "{{ playbook_dir }}/.state"
+        state: directory
+      delegate_to: localhost
+
+    - name: Write failing installer scenario
+      ansible.builtin.copy:
+        dest: "{{ playbook_dir }}/.state/{{ inventory_hostname }}.scenario"
+        content: |
+          {
+            "build_before": "16.0.4125.3",
+            "build_after": "16.0.4135.4",
+            "pending_reboot": false,
+            "target_build": "16.0.4135.4",
+            "kb_id": "KB5041321",
+            "servicing_branch": "CU",
+            "installer_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "free_disk_mb": 20480,
+            "installer_exit_code": 1603
+          }
+      delegate_to: localhost
+
+    - name: Reset markers
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ playbook_dir }}/.state/{{ inventory_hostname }}.reboots"
+        - "{{ playbook_dir }}/.state/{{ inventory_hostname }}.installed"
+        - "{{ playbook_dir }}/.state/{{ inventory_hostname }}.pending_cleared"
+      delegate_to: localhost
+
+  roles:
+    - role: mssql_patch
+
+- name: Phase 1 — report then fail closed (mirrors playbooks/mssql_patch.yml)
+  hosts: h_install_rc1603
+  gather_facts: false
+  connection: local
+  vars:
+    mssql_report_dir: /tmp/mssql_phase0_fail_gate_reports
+  tasks:
+    - name: Aggregate MSSQL results
+      ansible.builtin.include_role:
+        name: mssql_patch
+        tasks_from: report_aggregate.yml
+
+    - name: Write MSSQL report files
+      ansible.builtin.include_role:
+        name: mssql_patch
+        tasks_from: report_write.yml
+
+    - name: Confirm report artifact exists before fail gate
+      ansible.builtin.find:
+        paths: "{{ mssql_report_dir }}"
+        patterns: "*.json"
+      register: phase1_fail_gate_reports
+      run_once: true
+
+    - name: Assert reporting completed
+      ansible.builtin.assert:
+        that:
+          - (phase1_fail_gate_reports.files | default([]) | length) > 0
+          - mssql_host_result.result | default('') == 'failed'
+        quiet: true
+
+    - name: Fail closed when host outcome is not successful remediation
+      ansible.builtin.fail:
+        msg: >-
+          MSSQL patch result={{ hostvars[inventory_hostname].mssql_host_result.result | default('unknown') }}
+          reason_code={{ hostvars[inventory_hostname].mssql_host_result.reason_code | default('UNKNOWN_RESULT') }}
+          on {{ inventory_hostname }}:
+          {{ hostvars[inventory_hostname].mssql_host_result.reason | default('') }}
+      when: >-
+        (hostvars[inventory_hostname].mssql_host_result.result | default('unknown'))
+        not in ['success', 'already_compliant', 'exempt']

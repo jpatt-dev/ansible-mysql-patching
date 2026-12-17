@@ -5,7 +5,6 @@ __metaclass__ = type
 
 import json
 import os
-import re
 
 from ansible.module_utils.basic import AnsibleModule
 from ansible_collections.ansible.windows.plugins.module_utils.phase0_state import (
@@ -25,11 +24,17 @@ def scenario(hostname):
 
 
 def pending_payload(hostname, scen):
+    if scen.get('pending_reboot_malformed'):
+        return None, 'NOT_JSON_PENDING_REBOOT'
+    if scen.get('pending_reboot_empty'):
+        return None, ''
+    if scen.get('pending_reboot_fail'):
+        return {'ok': False, 'pending_reboot': None, 'reasons': [], 'error': 'mock pending probe failed'}, None
     want = bool(scen.get('pending_reboot', False))
     if pending_cleared(hostname):
         want = False
     reasons = ['WU_RebootRequired'] if want else []
-    return {'pending_reboot': want, 'reasons': reasons}
+    return {'ok': True, 'pending_reboot': want, 'reasons': reasons}, None
 
 
 def registry_payload(scen):
@@ -39,7 +44,7 @@ def registry_payload(scen):
         'is_default': True,
         'service_name': 'MSSQLSERVER',
         'agent_service_name': 'SQLSERVERAGENT',
-        'registry_version': '16.0.4125.3',
+        'registry_version': scen.get('registry_version', '16.0.4125.3'),
         'edition': 'Enterprise Edition',
     }]
     return {'instances': instances, 'error': None}
@@ -54,7 +59,36 @@ def current_build(hostname, scen):
 
 
 def serverproperty_payload(hostname, scen):
+    service_state = scen.get('service_state', 'Running')
+    if str(service_state).lower() not in ('running', 'started'):
+        return {
+            'ok': False,
+            'error': 'SQL instance service not running: ' + str(service_state),
+            'service_state': str(service_state),
+        }
+    if scen.get('probe_fail'):
+        return {
+            'ok': False,
+            'error': scen.get('probe_error', 'mock SERVERPROPERTY probe failure'),
+            'service_state': 'Running',
+        }
+
     build = current_build(hostname, scen)
+    if scen.get('unknown_version'):
+        return {
+            'ok': True,
+            'product_version': '',
+            'product_level': '',
+            'product_update_level': '',
+            'product_update_reference': '',
+            'is_clustered': False,
+            'is_hadr_enabled': False,
+            'major_version': 0,
+            'servicing_branch_inferred': 'unknown',
+            'server': 'localhost',
+            'service_state': 'Running',
+        }
+
     major = int(str(build).split('.')[0])
     branch = scen.get('servicing_branch', 'CU')
     update_level = 'CU15' if branch == 'CU' else 'GDR'
@@ -64,11 +98,12 @@ def serverproperty_payload(hostname, scen):
         'product_level': 'RTM',
         'product_update_level': update_level,
         'product_update_reference': scen.get('kb_id', 'KB5041321'),
-        'is_clustered': False,
-        'is_hadr_enabled': False,
+        'is_clustered': bool(scen.get('is_clustered', False)),
+        'is_hadr_enabled': bool(scen.get('is_hadr_enabled', False)),
         'major_version': major,
         'servicing_branch_inferred': branch,
         'server': 'localhost',
+        'service_state': 'Running',
     }
 
 
@@ -106,8 +141,12 @@ def run_module():
     stdout = ''
     rc = 0
 
-    if 'RebootPending' in script or 'pending_reboot' in script:
-        stdout = json.dumps(pending_payload(hostname, scen), separators=(',', ':'))
+    if 'RebootPending' in script or ('pending_reboot' in script and 'ConvertTo-Json' in script):
+        payload, raw = pending_payload(hostname, scen)
+        if raw is not None:
+            stdout = raw
+        else:
+            stdout = json.dumps(payload, separators=(',', ':'))
     elif 'Instance Names\\SQL' in script or 'Instance Names\\\\SQL' in script:
         stdout = json.dumps(registry_payload(scen), separators=(',', ':'))
     elif 'SERVERPROPERTY' in script or 'ProductVersion' in script:

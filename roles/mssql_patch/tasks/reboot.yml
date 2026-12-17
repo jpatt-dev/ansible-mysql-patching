@@ -1,12 +1,14 @@
 ---
 # Optional reboot. Set mssql_reboot_phase: pre|post. Installer never reboots.
+# Pre-patch default is never — do not clear another cycle's pending reboot.
+# Post-patch reboot requires this attempt's reboot signal, authorization, and window.
 
 - name: Normalize reboot phase and policy
   ansible.builtin.set_fact:
     mssql_reboot_phase: "{{ mssql_reboot_phase | default('post') | trim | lower }}"
     mssql_reboot_mode_effective: >-
       {{
-        (mssql_pre_patch_reboot_mode | default('if_required') | trim | lower)
+        (mssql_pre_patch_reboot_mode | default('never') | trim | lower)
         if ((mssql_reboot_phase | default('post')) == 'pre')
         else (mssql_post_patch_reboot_mode | default('if_required') | trim | lower)
       }}
@@ -25,10 +27,7 @@
 
 - name: Derive apply reboot signal for post phase
   ansible.builtin.set_fact:
-    # Do not consult reboot_required: that fact may be left over from the pre-patch
-    # reboot phase (pending OS reboot) and would incorrectly force a second reboot
-    # after staging/apply failure. Post-install reboot is driven only by installer
-    # outcome signals set during Apply.
+    # Post-install reboot is driven only by installer outcome signals set during Apply.
     mssql_apply_reboot_required: >-
       {{
         (mssql_reboot_required | default(false) | bool)
@@ -40,30 +39,55 @@
   tags:
     - reboot
 
-- name: Check Windows pending reboot indicators
-  ansible.windows.win_shell: |
-    $pending = $false
-    $reasons = @()
-    $cbs = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending'
-    $wu = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired'
-    $sm = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager'
-    if (Test-Path $cbs) { $pending = $true; $reasons += 'CBS_RebootPending' }
-    if (Test-Path $wu) { $pending = $true; $reasons += 'WU_RebootRequired' }
-    try {
-      $pv = (Get-ItemProperty -Path $sm -Name PendingFileRenameOperations -ErrorAction SilentlyContinue).PendingFileRenameOperations
-      if ($pv) { $pending = $true; $reasons += 'PendingFileRenameOperations' }
-    } catch {}
-    @{ pending_reboot = $pending; reasons = $reasons } | ConvertTo-Json -Compress
-  register: mssql_pending_reboot_raw
+- name: Evaluate maintenance window for reboot authorization
+  ansible.builtin.set_fact:
+    mssql_reboot_window_ok: >-
+      {{
+        ((mssql_maintenance_window_start | default('') | string | trim | length) > 0)
+        and ((mssql_maintenance_window_end | default('') | string | trim | length) > 0)
+        and (
+          (mssql_maintenance_window_start | string)
+          <= now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ')
+        )
+        and (
+          now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ')
+          <= (mssql_maintenance_window_end | string)
+        )
+      }}
   changed_when: false
-  failed_when: false
   tags:
     - reboot
 
-- name: Set pending_reboot fact
+- name: Probe pending reboot before reboot decision
+  ansible.builtin.include_tasks: pending_reboot.yml
+  tags:
+    - reboot
+
+- name: Derive host outcome guards that must never reboot
   ansible.builtin.set_fact:
-    pending_reboot: "{{ (mssql_pending_reboot_raw.stdout | default('{}') | from_json).pending_reboot | default(false) | bool }}"
-    pending_reboot_reasons: "{{ (mssql_pending_reboot_raw.stdout | default('{}') | from_json).reasons | default([]) }}"
+    mssql_reboot_host_excluded: >-
+      {{
+        ((patch_status | default('')) in ['already_compliant', 'blocked', 'failed'])
+        or (not (mssql_remediation_eligible | default(false) | bool))
+        or (patching_exception_active | default(false) | bool)
+        or (
+          (mssql_reboot_phase == 'post')
+          and (not (patch_attempted | default(false) | bool))
+        )
+      }}
+  changed_when: false
+  tags:
+    - reboot
+
+- name: Derive post-phase authorization
+  ansible.builtin.set_fact:
+    mssql_post_reboot_authorized: >-
+      {{
+        (mssql_reboot_authorized | default(false) | bool)
+        and (mssql_reboot_window_ok | default(false) | bool)
+        and (mssql_apply_reboot_required | default(false) | bool)
+      }}
+  when: mssql_reboot_phase == 'post'
   changed_when: false
   tags:
     - reboot
@@ -72,17 +96,66 @@
   ansible.builtin.set_fact:
     mssql_reboot_should_run: >-
       {{
-        (mssql_reboot_mode_effective != 'never')
-        and ((patch_status | default('')) != 'already_compliant')
+        (not (mssql_reboot_host_excluded | default(false) | bool))
+        and (mssql_reboot_mode_effective != 'never')
+        and (mssql_pending_reboot_known | default(false) | bool)
         and (
-          (mssql_reboot_mode_effective == 'always')
-          or (pending_reboot | default(false) | bool)
+          (
+            (mssql_reboot_phase == 'pre')
+            and (mssql_reboot_mode_effective == 'always')
+          )
+          or (
+            (mssql_reboot_phase == 'pre')
+            and (mssql_reboot_mode_effective == 'if_required')
+            and (pending_reboot | default(false) | bool)
+          )
           or (
             (mssql_reboot_phase == 'post')
-            and (mssql_apply_reboot_required | default(false) | bool)
+            and (mssql_post_reboot_authorized | default(false) | bool)
+            and (
+              (mssql_reboot_mode_effective == 'always')
+              or (mssql_reboot_mode_effective == 'if_required')
+            )
           )
         )
       }}
+  changed_when: false
+  tags:
+    - reboot
+
+- name: Record manual follow-up when required reboot is unauthorized
+  ansible.builtin.set_fact:
+    manual_followup_required: true
+    mssql_reboot_followup_reason: >-
+      {{
+        'Post-patch reboot required but not authorized or outside approved window'
+        if (
+          (mssql_reboot_phase == 'post')
+          and (mssql_apply_reboot_required | default(false) | bool)
+          and (not (mssql_post_reboot_authorized | default(false) | bool))
+        )
+        else (
+          'Pending reboot present but pre-patch reboot is disabled (never)'
+          if (
+            (mssql_reboot_phase == 'pre')
+            and (pending_reboot | default(false) | bool)
+            and (mssql_reboot_mode_effective == 'never')
+          )
+          else (mssql_reboot_followup_reason | default(''))
+        )
+      }}
+  when:
+    - not (mssql_reboot_should_run | default(false) | bool)
+    - >
+      (
+        (mssql_reboot_phase == 'post')
+        and (mssql_apply_reboot_required | default(false) | bool)
+        and (not (mssql_post_reboot_authorized | default(false) | bool))
+      ) or (
+        (mssql_reboot_phase == 'pre')
+        and (pending_reboot | default(false) | bool)
+        and (mssql_reboot_mode_effective == 'never')
+      )
   changed_when: false
   tags:
     - reboot
@@ -180,11 +253,13 @@
       {{
         (manual_followup_required | default(false) | bool)
         or (
-          (
-            (pending_reboot | default(false) | bool)
-            or (mssql_apply_reboot_required | default(false) | bool)
-            or (mssql_reboot_mode_effective == 'always')
-          )
+          (mssql_reboot_phase == 'post')
+          and (mssql_apply_reboot_required | default(false) | bool)
+          and (not (mssql_post_reboot_authorized | default(false) | bool))
+        )
+        or (
+          (mssql_reboot_phase == 'pre')
+          and (pending_reboot | default(false) | bool)
           and (mssql_reboot_mode_effective == 'never')
         )
       }}

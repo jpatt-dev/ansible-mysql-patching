@@ -1,0 +1,103 @@
+---
+# Consolidated pending-reboot probe. Empty, malformed, or failed results are unknown.
+# Callers must treat mssql_pending_reboot_known=false as a remediation block.
+
+- name: Probe Windows pending reboot indicators
+  ansible.windows.win_shell: |
+    $ErrorActionPreference = 'Stop'
+    try {
+      $pending = $false
+      $reasons = @()
+      $cbs = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending'
+      $wu = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired'
+      $sm = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager'
+      if (Test-Path $cbs) { $pending = $true; $reasons += 'CBS_RebootPending' }
+      if (Test-Path $wu) { $pending = $true; $reasons += 'WU_RebootRequired' }
+      try {
+        $pv = (Get-ItemProperty -Path $sm -Name PendingFileRenameOperations -ErrorAction SilentlyContinue).PendingFileRenameOperations
+        if ($pv) { $pending = $true; $reasons += 'PendingFileRenameOperations' }
+      } catch {}
+      @{ ok = $true; pending_reboot = $pending; reasons = $reasons } | ConvertTo-Json -Compress
+    } catch {
+      @{ ok = $false; pending_reboot = $null; reasons = @(); error = $_.Exception.Message } |
+        ConvertTo-Json -Compress
+      exit 0
+    }
+  register: mssql_pending_reboot_raw
+  changed_when: false
+  failed_when: false
+  ignore_unreachable: true
+  tags:
+    - discovery
+    - precheck
+    - apply
+    - reboot
+
+- name: Initialize pending reboot as unknown before parse
+  ansible.builtin.set_fact:
+    mssql_pending_reboot_known: false
+    pending_reboot: false
+    pending_reboot_reasons: []
+    mssql_pending_reboot_status: unknown
+  changed_when: false
+  tags:
+    - discovery
+    - precheck
+    - apply
+    - reboot
+
+- name: Detect JSON-shaped pending reboot stdout
+  ansible.builtin.set_fact:
+    mssql_pending_reboot_looks_like_json: >-
+      {{
+        (mssql_pending_reboot_raw is defined)
+        and (not (mssql_pending_reboot_raw is skipped))
+        and (not (mssql_pending_reboot_raw.unreachable | default(false) | bool))
+        and (not (mssql_pending_reboot_raw.failed | default(false) | bool))
+        and ((mssql_pending_reboot_raw.stdout | default('') | trim | length) > 0)
+        and ((mssql_pending_reboot_raw.stdout | default('') | trim) is match('^\{'))
+      }}
+  changed_when: false
+  tags:
+    - discovery
+    - precheck
+    - apply
+    - reboot
+
+- name: Parse pending reboot JSON
+  when: mssql_pending_reboot_looks_like_json | default(false) | bool
+  block:
+    - name: Load pending reboot payload
+      ansible.builtin.set_fact:
+        mssql_pending_reboot_payload: "{{ mssql_pending_reboot_raw.stdout | from_json }}"
+      changed_when: false
+
+    - name: Accept known pending reboot result
+      ansible.builtin.set_fact:
+        mssql_pending_reboot_known: true
+        pending_reboot: "{{ mssql_pending_reboot_payload.pending_reboot | bool }}"
+        pending_reboot_reasons: "{{ mssql_pending_reboot_payload.reasons | default([]) }}"
+        mssql_pending_reboot_status: >-
+          {{
+            'pending'
+            if (mssql_pending_reboot_payload.pending_reboot | bool)
+            else 'clear'
+          }}
+      when:
+        - mssql_pending_reboot_payload.ok | default(false) | bool
+        - mssql_pending_reboot_payload.pending_reboot is defined
+        - mssql_pending_reboot_payload.pending_reboot is not none
+      changed_when: false
+  rescue:
+    - name: Keep pending reboot status unknown after parse failure
+      ansible.builtin.set_fact:
+        mssql_pending_reboot_known: false
+        pending_reboot: false
+        pending_reboot_reasons: []
+        mssql_pending_reboot_status: unknown
+      changed_when: false
+  tags:
+    - discovery
+    - precheck
+    - apply
+    - reboot

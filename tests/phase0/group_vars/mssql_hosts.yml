@@ -11,6 +11,9 @@ change_ticket_id: CHG001
 patch_require_explicit_limit: true
 mssql_report_write_files: true
 mssql_report_dir: /tmp/mssql_phase0_reports
-mssql_pre_patch_reboot_mode: if_required
+# Inherit role default mssql_pre_patch_reboot_mode: never
 mssql_post_patch_reboot_mode: if_required
+mssql_reboot_authorized: false
+mssql_maintenance_window_start: ""
+mssql_maintenance_window_end: ""
 mssql_connectivity_recheck_timeout: 5

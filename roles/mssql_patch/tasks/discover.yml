@@ -101,7 +101,22 @@
   ansible.windows.win_shell: |
     $ErrorActionPreference = 'Continue'
     $instanceName = '{{ item.instance_name }}'
+    $svcName = '{{ item.service_name }}'
     $server = if ($instanceName -eq 'MSSQLSERVER') { 'localhost' } else { "localhost\$instanceName" }
+    $svc = Get-Service -Name $svcName -ErrorAction SilentlyContinue
+    if (-not $svc) {
+      @{ ok = $false; error = ("SQL service not found: " + $svcName); service_state = 'missing' } |
+        ConvertTo-Json -Compress
+      exit 0
+    }
+    if ($svc.Status -ne 'Running') {
+      @{
+        ok = $false
+        error = ("SQL instance service not running: " + $svc.Status)
+        service_state = [string]$svc.Status
+      } | ConvertTo-Json -Compress
+      exit 0
+    }
     $query = @"
     SET NOCOUNT ON;
     SELECT
@@ -116,12 +131,18 @@
     $sqlcmdExe = '{{ mssql_sqlcmd_path }}'
     $sqlcmd = Get-Command $sqlcmdExe -ErrorAction SilentlyContinue
     if (-not $sqlcmd) {
-      @{ ok = $false; error = ("sqlcmd not found: " + $sqlcmdExe) } | ConvertTo-Json -Compress
+      @{ ok = $false; error = ("sqlcmd not found: " + $sqlcmdExe); service_state = 'Running' } |
+        ConvertTo-Json -Compress
       exit 0
     }
     $out = & $sqlcmdExe -S $server -E -h -1 -W -s '|' -Q $query 2>&1
     if ($LASTEXITCODE -ne 0) {
-      @{ ok = $false; error = ($out | Out-String).Trim(); server = $server } | ConvertTo-Json -Compress
+      @{
+        ok = $false
+        error = ($out | Out-String).Trim()
+        server = $server
+        service_state = 'Running'
+      } | ConvertTo-Json -Compress
       exit 0
     }
     $line = ($out | Where-Object { $_ -and ($_ -as [string]).Trim() -ne '' } | Select-Object -First 1)
@@ -191,13 +212,16 @@
               'servicing_branch_inferred': (item.stdout | default('{}') | from_json).servicing_branch_inferred | default('unknown')
             },
             'cluster': {
-              'is_clustered': (item.stdout | default('{}') | from_json).is_clustered | default(false)
+              'is_clustered': (item.stdout | default('{}') | from_json).is_clustered | default(false),
+              'topology_known': (item.stdout | default('{}') | from_json).ok | default(false)
             },
             'hadr': {
-              'is_hadr_enabled': (item.stdout | default('{}') | from_json).is_hadr_enabled | default(false)
+              'is_hadr_enabled': (item.stdout | default('{}') | from_json).is_hadr_enabled | default(false),
+              'topology_known': (item.stdout | default('{}') | from_json).ok | default(false)
             },
             'probe_ok': (item.stdout | default('{}') | from_json).ok | default(false),
-            'probe_error': (item.stdout | default('{}') | from_json).error | default('')
+            'probe_error': (item.stdout | default('{}') | from_json).error | default(''),
+            'service_state': (item.stdout | default('{}') | from_json).service_state | default('')
           }
         ]
       }}
@@ -219,23 +243,83 @@
   tags:
     - discovery
 
-- name: Derive host topology from instances
+- name: Inspect host cluster service (ClusSvc)
+  ansible.windows.win_service_info:
+    name: ClusSvc
+  register: mssql_clussvc_info
+  when: mssql_connectivity_ok | bool
+  failed_when: false
+  tags:
+    - discovery
+
+- name: Derive host-level cluster service presence
   ansible.builtin.set_fact:
-    mssql_topology:
-      is_clustered: "{{ (mssql_instances | map(attribute='cluster.is_clustered') | select | list | length) > 0 }}"
-      is_hadr_enabled: "{{ (mssql_instances | map(attribute='hadr.is_hadr_enabled') | select | list | length) > 0 }}"
+    mssql_cluster_service_check_ok: >-
+      {{
+        mssql_clussvc_info is defined
+        and (not (mssql_clussvc_info is skipped))
+        and (not (mssql_clussvc_info.failed | default(false) | bool))
+        and (not (mssql_clussvc_info.unreachable | default(false) | bool))
+        and (mssql_clussvc_info.exists is defined)
+      }}
+    mssql_cluster_service_present: >-
+      {{
+        (mssql_clussvc_info.exists | default(false) | bool)
+        or ((mssql_clussvc_info.services | default([]) | length) > 0)
+      }}
   when: mssql_connectivity_ok | bool
   changed_when: false
   tags:
     - discovery
 
-# AG/FCI always blocks remediation until explicit sequencing is implemented.
-- name: Evaluate AG/FCI fail-closed topology gate
+- name: Mark cluster service check failed as unknown topology
+  ansible.builtin.set_fact:
+    mssql_cluster_service_check_ok: false
+    mssql_cluster_service_present: false
+  when: not (mssql_connectivity_ok | bool)
+  changed_when: false
+  tags:
+    - discovery
+
+- name: Derive host topology from known instance probes and ClusSvc
+  ansible.builtin.set_fact:
+    mssql_topology:
+      is_clustered: >-
+        {{
+          (
+            mssql_instances | default([])
+            | selectattr('probe_ok')
+            | map(attribute='cluster')
+            | selectattr('is_clustered')
+            | list | length
+          ) > 0
+        }}
+      is_hadr_enabled: >-
+        {{
+          (
+            mssql_instances | default([])
+            | selectattr('probe_ok')
+            | map(attribute='hadr')
+            | selectattr('is_hadr_enabled')
+            | list | length
+          ) > 0
+        }}
+      cluster_service_present: "{{ mssql_cluster_service_present | default(false) | bool }}"
+      cluster_service_check_ok: "{{ mssql_cluster_service_check_ok | default(false) | bool }}"
+      unknown: false
+  when: mssql_connectivity_ok | bool
+  changed_when: false
+  tags:
+    - discovery
+
+# Known AG/FCI/ClusSvc always blocks until explicit sequencing is implemented.
+- name: Evaluate known AG/FCI/cluster-service topology gate
   ansible.builtin.set_fact:
     mssql_topology_blocked: >-
       {{
         (mssql_topology.is_clustered | default(false) | bool)
         or (mssql_topology.is_hadr_enabled | default(false) | bool)
+        or (mssql_topology.cluster_service_present | default(false) | bool)
       }}
   changed_when: false
   tags:
@@ -256,89 +340,150 @@
         + [
           item | combine({
             'applicability': {
-              'status': (
-                'out_of_scope'
-                if ((item.version.major_version | int) != (mssql_definition_sql_product_major_version | int))
-                else (
-                  'blocked'
-                  if (mssql_topology_blocked | bool)
-                  else (
-                    'blocked'
-                    if (not (item.probe_ok | default(false) | bool))
-                    else (
-                      'blocked'
-                      if ((item.version.servicing_branch_inferred | default('unknown')) == 'unknown')
-                      else (
-                        'blocked'
-                        if ((item.version.servicing_branch_inferred | upper) != (mssql_definition_servicing_branch | upper))
-                        else (
-                          'already_compliant'
-                          if ((item.version.product_version | string) is version(mssql_definition_target_build, '=='))
-                          else (
-                            'blocked'
-                            if ((item.version.product_version | string) is version(mssql_definition_target_build, '>'))
-                            else (
-                              'not_applicable'
-                              if (
-                                (mssql_definition_allowed_source_builds | default([]) | length > 0)
-                                and (item.version.product_version not in (mssql_definition_allowed_source_builds | default([])))
-                              )
-                              else 'applicable'
-                            )
-                          )
-                        )
-                      )
-                    )
-                  )
-                )
-              ),
-              'reason': (
-                'sql_product_major_version differs from patch definition — out of scope for this KB'
-                if ((item.version.major_version | int) != (mssql_definition_sql_product_major_version | int))
-                else (
-                  'AG/FCI detected — remediation blocked (no failover sequencing)'
-                  if (mssql_topology_blocked | bool)
-                  else (
-                    item.probe_error | default('SERVERPROPERTY probe failed')
-                    if (not (item.probe_ok | default(false) | bool))
-                    else (
-                      'servicing_branch_inferred is unknown — fail closed'
-                      if ((item.version.servicing_branch_inferred | default('unknown')) == 'unknown')
-                      else (
-                        'servicing_branch mismatch (CU/GDR safety)'
-                        if ((item.version.servicing_branch_inferred | upper) != (mssql_definition_servicing_branch | upper))
-                        else (
-                          'already at target_build'
-                          if ((item.version.product_version | string) is version(mssql_definition_target_build, '=='))
-                          else (
-                            'installed build is newer than requested target'
-                            if ((item.version.product_version | string) is version(mssql_definition_target_build, '>'))
-                            else (
-                              'current build not in allowed_source_builds'
-                              if (
-                                (mssql_definition_allowed_source_builds | default([]) | length > 0)
-                                and (item.version.product_version not in (mssql_definition_allowed_source_builds | default([])))
-                              )
-                              else 'build is applicable for requested KB'
-                            )
-                          )
-                        )
-                      )
-                    )
-                  )
-                )
-              ),
+              'status': mssql_applicability_status,
+              'reason': mssql_applicability_reason,
               'target_build': mssql_definition_target_build,
               'pre_build': item.version.product_version | default('')
             }
           })
         ]
       }}
+  vars:
+    mssql_probe_ok: "{{ item.probe_ok | default(false) | bool }}"
+    mssql_probe_major: "{{ item.version.major_version | default(0) | int }}"
+    mssql_registry_major: >-
+      {{
+        (item.registry_version | default('') | string | regex_search('^[0-9]+') | default('0', true) | int)
+      }}
+    mssql_failed_probe_out_of_scope: >-
+      {{
+        (not mssql_probe_ok)
+        and ((mssql_registry_major | int) > 0)
+        and ((mssql_registry_major | int) != (mssql_definition_sql_product_major_version | int))
+      }}
+    mssql_applicability_status: >-
+      {{
+        'out_of_scope'
+        if (mssql_failed_probe_out_of_scope | bool)
+        else (
+          'blocked'
+          if (not mssql_probe_ok)
+          else (
+            'blocked'
+            if ((mssql_probe_major | int) <= 0)
+            else (
+              'out_of_scope'
+              if ((mssql_probe_major | int) != (mssql_definition_sql_product_major_version | int))
+              else (
+                'blocked'
+                if (mssql_topology_blocked | default(false) | bool)
+                else (
+                  'blocked'
+                  if ((item.version.servicing_branch_inferred | default('unknown')) == 'unknown')
+                  else (
+                    'blocked'
+                    if (
+                      (item.version.servicing_branch_inferred | upper)
+                      != (mssql_definition_servicing_branch | upper)
+                    )
+                    else (
+                      'already_compliant'
+                      if (
+                        (item.version.product_version | string)
+                        is version(mssql_definition_target_build, '==')
+                      )
+                      else (
+                        'blocked'
+                        if (
+                          (item.version.product_version | string)
+                          is version(mssql_definition_target_build, '>')
+                        )
+                        else (
+                          'not_applicable'
+                          if (
+                            (mssql_definition_allowed_source_builds | default([]) | length > 0)
+                            and (
+                              item.version.product_version
+                              not in (mssql_definition_allowed_source_builds | default([]))
+                            )
+                          )
+                          else 'applicable'
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          )
+        )
+      }}
+    mssql_applicability_reason: >-
+      {{
+        (
+          'sql_product_major_version differs from patch definition — out of scope for this KB'
+          ~ ' (probe failed; registry major=' ~ (mssql_registry_major | string) ~ ')'
+        )
+        if (mssql_failed_probe_out_of_scope | bool)
+        else (
+          item.probe_error | default('SERVERPROPERTY probe failed — eligibility cannot be established')
+          if (not mssql_probe_ok)
+          else (
+            'SQL product major version unknown — fail closed'
+            if ((mssql_probe_major | int) <= 0)
+            else (
+              'sql_product_major_version differs from patch definition — out of scope for this KB'
+              if ((mssql_probe_major | int) != (mssql_definition_sql_product_major_version | int))
+              else (
+                'AG/FCI/cluster service detected — remediation blocked (no failover sequencing)'
+                if (mssql_topology_blocked | default(false) | bool)
+                else (
+                  'servicing_branch_inferred is unknown — fail closed'
+                  if ((item.version.servicing_branch_inferred | default('unknown')) == 'unknown')
+                  else (
+                    'servicing_branch mismatch (CU/GDR safety)'
+                    if (
+                      (item.version.servicing_branch_inferred | upper)
+                      != (mssql_definition_servicing_branch | upper)
+                    )
+                    else (
+                      'already at target_build'
+                      if (
+                        (item.version.product_version | string)
+                        is version(mssql_definition_target_build, '==')
+                      )
+                      else (
+                        'installed build is newer than requested target'
+                        if (
+                          (item.version.product_version | string)
+                          is version(mssql_definition_target_build, '>')
+                        )
+                        else (
+                          'current build not in allowed_source_builds'
+                          if (
+                            (mssql_definition_allowed_source_builds | default([]) | length > 0)
+                            and (
+                              item.version.product_version
+                              not in (mssql_definition_allowed_source_builds | default([]))
+                            )
+                          )
+                          else 'build is applicable for requested KB'
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          )
+        )
+      }}
   loop: "{{ mssql_instances | default([]) }}"
   when: mssql_connectivity_ok | bool
   changed_when: false
   tags:
     - discovery
+
 
 - name: Publish enriched instances
   ansible.builtin.set_fact:
@@ -451,6 +596,52 @@
   tags:
     - discovery
 
+- name: Re-evaluate topology unknown after applicability classification
+  ansible.builtin.set_fact:
+    mssql_topology_unknown: >-
+      {{
+        (not (mssql_cluster_service_check_ok | default(false) | bool))
+        or (
+          (
+            mssql_instances | default([])
+            | rejectattr('applicability.status', 'equalto', 'out_of_scope')
+            | rejectattr('probe_ok')
+            | list | length
+          ) > 0
+        )
+      }}
+    mssql_topology: >-
+      {{
+        mssql_topology | default({}) | combine({
+          'unknown': (
+            (not (mssql_cluster_service_check_ok | default(false) | bool))
+            or (
+              (
+                mssql_instances | default([])
+                | rejectattr('applicability.status', 'equalto', 'out_of_scope')
+                | rejectattr('probe_ok')
+                | list | length
+              ) > 0
+            )
+          )
+        })
+      }}
+  when: mssql_connectivity_ok | bool
+  changed_when: false
+  tags:
+    - discovery
+
+- name: Block remediation when topology is unknown or clustered
+  ansible.builtin.set_fact:
+    mssql_topology_blocked: >-
+      {{
+        (mssql_topology_blocked | default(false) | bool)
+        or (mssql_topology_unknown | default(false) | bool)
+      }}
+  changed_when: false
+  tags:
+    - discovery
+
 - name: Derive mssql_discovery_status (does not overwrite Apply patch_status)
   ansible.builtin.set_fact:
     mssql_discovery_status: >-
@@ -483,32 +674,19 @@
   tags:
     - discovery
 
-- name: Check Windows pending reboot indicators
-  ansible.windows.win_shell: |
-    $pending = $false
-    $reasons = @()
-    $cbs = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending'
-    $wu = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired'
-    $sm = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager'
-    if (Test-Path $cbs) { $pending = $true; $reasons += 'CBS_RebootPending' }
-    if (Test-Path $wu) { $pending = $true; $reasons += 'WU_RebootRequired' }
-    try {
-      $pv = (Get-ItemProperty -Path $sm -Name PendingFileRenameOperations -ErrorAction SilentlyContinue).PendingFileRenameOperations
-      if ($pv) { $pending = $true; $reasons += 'PendingFileRenameOperations' }
-    } catch {}
-    @{ pending_reboot = $pending; reasons = $reasons } | ConvertTo-Json -Compress
-  register: mssql_pending_reboot_raw
+- name: Probe pending reboot with fail-closed parsing
+  ansible.builtin.include_tasks: pending_reboot.yml
   when: mssql_connectivity_ok | bool
-  changed_when: false
-  failed_when: false
   tags:
     - discovery
 
-- name: Set pending_reboot fact
+- name: Mark pending reboot unknown when host is unreachable
   ansible.builtin.set_fact:
-    pending_reboot: "{{ (mssql_pending_reboot_raw.stdout | default('{}') | from_json).pending_reboot | default(false) | bool }}"
-    pending_reboot_reasons: "{{ (mssql_pending_reboot_raw.stdout | default('{}') | from_json).reasons | default([]) }}"
-  when: mssql_connectivity_ok | bool
+    mssql_pending_reboot_known: false
+    pending_reboot: false
+    pending_reboot_reasons: []
+    mssql_pending_reboot_status: unknown
+  when: not (mssql_connectivity_ok | bool)
   changed_when: false
   tags:
     - discovery

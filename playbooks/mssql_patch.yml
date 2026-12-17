@@ -1,10 +1,10 @@
 ---
+# Remediation is disabled by default (role default mssql_execute_patch: false).
+# Launch with mssql_execute_patch=true only from an authorized AAP job / workflow.
 - name: MSSQL patch - serial host lifecycle
   hosts: mssql_hosts
   gather_facts: false
   serial: "{{ patch_serial | default(1) }}"
-  vars:
-    mssql_execute_patch: true
   roles:
     - role: mssql_patch
 
@@ -12,8 +12,6 @@
   hosts: mssql_hosts
   gather_facts: false
   connection: local
-  vars:
-    mssql_execute_patch: true
   tasks:
     - name: Aggregate MSSQL results
       ansible.builtin.include_role:
@@ -24,3 +22,15 @@
       ansible.builtin.include_role:
         name: mssql_patch
         tasks_from: report_write.yml
+
+    # Reporting completes before this gate so failed hosts still produce artifacts.
+    - name: Fail closed when host outcome is not successful remediation
+      ansible.builtin.fail:
+        msg: >-
+          MSSQL patch result={{ hostvars[inventory_hostname].mssql_host_result.result | default('unknown') }}
+          reason_code={{ hostvars[inventory_hostname].mssql_host_result.reason_code | default('UNKNOWN_RESULT') }}
+          on {{ inventory_hostname }}:
+          {{ hostvars[inventory_hostname].mssql_host_result.reason | default('') }}
+      when: >-
+        (hostvars[inventory_hostname].mssql_host_result.result | default('unknown'))
+        not in ['success', 'already_compliant', 'exempt']

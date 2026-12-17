@@ -69,9 +69,31 @@ fi
 grep -E 'cannot run remediation|Refuse remediation|Assertion failed|mssql_execute_patch' /tmp/phase0_guard.out | head -8
 echo "PRECHECK_GUARD_OK (rc=$rc)"
 
-echo "===== Real role Phase 0 scenarios"
-LIMIT='h_already_compliant,h_already_compliant_pending,h_install_rc0,h_install_rc3010,h_install_rc1603,h_stage_fail_pending,h_postcheck_fail'
+echo "===== Remediation disabled by default"
+ansible-playbook -i inventory.ini test_execute_default.yml --limit h_install_rc0
+
+echo "===== Real role Phase 0/1 scenarios"
+LIMIT='h_already_compliant,h_already_compliant_pending,h_install_rc0,h_install_rc3010,h_install_rc1603,h_stage_fail,h_stage_fail_pending,h_postcheck_fail,h_probe_fail,h_unknown_version,h_clustered,h_pending_malformed,h_reboot_unauthorized'
 ansible-playbook -i inventory.ini test_role_phase0.yml --limit "$LIMIT"
+
+echo "===== Failed host produces reporting then failed job status"
+rm -rf /tmp/mssql_phase0_fail_gate_reports
+set +e
+ansible-playbook -i inventory.ini test_job_fail_gate.yml --limit h_install_rc1603 \
+  > /tmp/phase1_fail_gate.out 2>&1
+fail_gate_rc=$?
+set -e
+if [[ "${fail_gate_rc}" -eq 0 ]]; then
+  echo 'FAIL: job fail gate allowed failed host to succeed'
+  cat /tmp/phase1_fail_gate.out
+  exit 1
+fi
+grep -E 'Fail closed|PATCH_INSTALL_FAILED|Assert reporting completed' /tmp/phase1_fail_gate.out | head -12
+if ! compgen -G /tmp/mssql_phase0_fail_gate_reports/*.json >/dev/null; then
+  echo 'FAIL: report artifact missing before fail gate'
+  exit 1
+fi
+echo "JOB_FAIL_GATE_OK (rc=${fail_gate_rc}, report present)"
 
 echo "===== Wrapper unit test note"
 echo "WRAPPER_TEST: run on Windows host via tests/phase0/test_wrapper_exit.ps1 (not executed in WSL)"

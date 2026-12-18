@@ -1,0 +1,185 @@
+---
+# Classify one win_updates selected item into verified or rejected.
+# Expects mssql_wsus_item with .key (guid) and .value (payload).
+
+- name: Extract update fields for classification
+  ansible.builtin.set_fact:
+    mssql_wsus_guid: "{{ mssql_wsus_item.key | default('') | string | trim }}"
+    mssql_wsus_value: "{{ mssql_wsus_item.value | default({}) }}"
+  changed_when: false
+
+- name: Validate required metadata types and presence
+  ansible.builtin.set_fact:
+    mssql_wsus_meta_ok: >-
+      {{
+        (mssql_wsus_guid | length) > 0
+        and ('title' in mssql_wsus_value)
+        and (mssql_wsus_value.title is string)
+        and ((mssql_wsus_value.title | trim | length) > 0)
+        and ('kb' in mssql_wsus_value)
+        and (mssql_wsus_value.kb is sequence)
+        and (mssql_wsus_value.kb is not string)
+        and (mssql_wsus_value.kb is not mapping)
+        and ((mssql_wsus_value.kb | length) > 0)
+        and ('categories' in mssql_wsus_value)
+        and (mssql_wsus_value.categories is sequence)
+        and (mssql_wsus_value.categories is not string)
+        and (mssql_wsus_value.categories is not mapping)
+        and ((mssql_wsus_value.categories | length) > 0)
+        and ('installed' in mssql_wsus_value)
+        and (mssql_wsus_value.installed is boolean)
+      }}
+    mssql_wsus_title: "{{ mssql_wsus_value.title | default('') | string }}"
+    mssql_wsus_title_l: "{{ mssql_wsus_value.title | default('') | string | lower }}"
+    mssql_wsus_kb_list: "{{ mssql_wsus_value.kb | default([]) }}"
+    mssql_wsus_categories: "{{ mssql_wsus_value.categories | default([]) }}"
+    mssql_wsus_installed: "{{ mssql_wsus_value.installed | default(false) }}"
+  changed_when: false
+
+- name: Reject malformed update metadata
+  ansible.builtin.set_fact:
+    mssql_wsus_rejected_updates: >-
+      {{
+        mssql_wsus_rejected_updates
+        + [{
+          'guid': mssql_wsus_guid,
+          'reason': 'malformed_metadata'
+        }]
+      }}
+  when: not (mssql_wsus_meta_ok | bool)
+  changed_when: false
+
+- name: Evaluate SQL identity signals
+  when: mssql_wsus_meta_ok | bool
+  vars:
+    mssql_wsus_cu_num_pattern: '\bcu[0-9]+\b'
+    mssql_wsus_gdr_pattern: '\bgdr\b'
+  block:
+    - name: Derive identity and branch signals
+      ansible.builtin.set_fact:
+        mssql_wsus_title_sql: >-
+          {{
+            ('sql server' in mssql_wsus_title_l)
+            or ('sqlserver' in mssql_wsus_title_l)
+            or ('mssql' in mssql_wsus_title_l)
+          }}
+        mssql_wsus_category_exact: >-
+          {{
+            (
+              (
+                mssql_wsus_categories_effective
+                | map('string')
+                | map('trim')
+                | map('lower')
+                | list
+              )
+              | intersect(
+                mssql_wsus_categories
+                | map('string')
+                | map('trim')
+                | map('lower')
+                | list
+              )
+              | list | length
+            ) > 0
+          }}
+        mssql_wsus_title_major: >-
+          {{
+            (
+              mssql_wsus_host_years | default([])
+              | map('string')
+              | map('lower')
+              | map('regex_replace', '^', 'sql server ')
+              | select('in', mssql_wsus_title_l)
+              | list | length
+            ) > 0
+          }}
+        mssql_wsus_cu_signal: >-
+          {{
+            ('cumulative update' in mssql_wsus_title_l)
+            or (mssql_wsus_title_l is search(mssql_wsus_cu_num_pattern))
+            or ('(cu' in mssql_wsus_title_l)
+          }}
+        mssql_wsus_gdr_signal: "{{ mssql_wsus_title_l is search(mssql_wsus_gdr_pattern) }}"
+      changed_when: false
+
+    - name: Detect ambiguous CU+GDR title
+      ansible.builtin.set_fact:
+        mssql_wsus_branch_ambiguous: >-
+          {{
+            (mssql_wsus_cu_signal | bool)
+            and (mssql_wsus_gdr_signal | bool)
+          }}
+        mssql_wsus_branch_ok: >-
+          {{
+            (
+              (mssql_wsus_cu_signal | bool)
+              and (not (mssql_wsus_gdr_signal | bool))
+            )
+            or (
+              (mssql_wsus_gdr_signal | bool)
+              and (not (mssql_wsus_cu_signal | bool))
+            )
+          }}
+      changed_when: false
+
+    - name: Reject ambiguous CU+GDR title
+      ansible.builtin.set_fact:
+        mssql_wsus_rejected_updates: >-
+          {{
+            mssql_wsus_rejected_updates
+            + [{
+              'guid': mssql_wsus_guid,
+              'title': mssql_wsus_title,
+              'reason': 'ambiguous_cu_gdr'
+            }]
+          }}
+      when: mssql_wsus_branch_ambiguous | bool
+      changed_when: false
+
+    - name: Reject non-SQL or category/major mismatch or already-installed
+      ansible.builtin.set_fact:
+        mssql_wsus_rejected_updates: >-
+          {{
+            mssql_wsus_rejected_updates
+            + [{
+              'guid': mssql_wsus_guid,
+              'title': mssql_wsus_title,
+              'reason': 'not_verified_mssql'
+            }]
+          }}
+      when:
+        - not (mssql_wsus_branch_ambiguous | bool)
+        - >
+          not (
+            (mssql_wsus_title_sql | bool)
+            and (mssql_wsus_category_exact | bool)
+            and (mssql_wsus_title_major | bool)
+            and (mssql_wsus_branch_ok | bool)
+            and (mssql_wsus_installed is boolean)
+            and (not (mssql_wsus_installed | bool))
+          )
+      changed_when: false
+
+    - name: Accept positively verified MSSQL update
+      ansible.builtin.set_fact:
+        mssql_wsus_verified_updates: >-
+          {{
+            mssql_wsus_verified_updates
+            + [{
+              'guid': mssql_wsus_guid,
+              'title': mssql_wsus_title,
+              'kb': mssql_wsus_kb_list,
+              'categories': mssql_wsus_categories,
+              'installed': mssql_wsus_installed
+            }]
+          }}
+      when:
+        - not (mssql_wsus_branch_ambiguous | bool)
+        - mssql_wsus_title_sql | bool
+        - mssql_wsus_category_exact | bool
+        - mssql_wsus_title_major | bool
+        - mssql_wsus_branch_ok | bool
+        - mssql_wsus_installed is boolean
+        - not (mssql_wsus_installed | bool)
+      changed_when: false

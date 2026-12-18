@@ -6,29 +6,8 @@
   tags:
     - postcheck
 
-- name: Compare targeted instance builds to target_build
-  ansible.builtin.set_fact:
-    mssql_postcheck_not_at_target: >-
-      {{
-        mssql_instances_targeted | default([])
-        | rejectattr('version.product_version', 'equalto', mssql_definition_target_build)
-        | list
-      }}
-  when:
-    - (mssql_instances_targeted | default([]) | length) > 0
-    - patch_attempted | default(false) | bool
-      or (patch_status | default('') in ['already_compliant', 'success', 'reboot_required'])
-  changed_when: false
-  tags:
-    - postcheck
-
-- name: Initialize empty not-at-target when build compare skipped
-  ansible.builtin.set_fact:
-    mssql_postcheck_not_at_target: []
-  when: mssql_postcheck_not_at_target is not defined
-  changed_when: false
-  tags:
-    - postcheck
+# WSUS path does not claim exact target-build compliance. Postcheck verifies
+# connectivity, services, databases, and records before/after builds only.
 
 - name: Inspect SQL services for targeted instances
   ansible.windows.win_service_info:
@@ -122,7 +101,7 @@
     - (mssql_instances_targeted | default([]) | length) > 0
     - mssql_definition_verify_databases | default(true) | bool
     - patch_attempted | default(false) | bool
-      or (patch_status | default('') in ['already_compliant', 'success', 'reboot_required'])
+      or (patch_status | default('') in ['none_applicable', 'success', 'reboot_required'])
   changed_when: false
   failed_when: false
   tags:
@@ -182,7 +161,6 @@
         'failed'
         if (
           (mssql_instance_scope_blocked | default(false) | bool)
-          or ((mssql_postcheck_not_at_target | default([]) | length) > 0)
           or (mssql_postcheck_services_failed | default(false) | bool)
           or (mssql_postcheck_agent_failed | default(false) | bool)
           or (mssql_postcheck_db_query_failed | default(false) | bool)
@@ -198,7 +176,6 @@
       {{
         (manual_followup_required | default(false) | bool)
         or (pending_reboot | default(false) | bool)
-        or ((mssql_postcheck_not_at_target | default([]) | length) > 0)
         or (mssql_postcheck_services_failed | default(false) | bool)
         or (mssql_postcheck_agent_failed | default(false) | bool)
         or (mssql_postcheck_db_query_failed | default(false) | bool)
@@ -213,7 +190,7 @@
     msg: >-
       postcheck host={{ inventory_hostname }}
       status={{ postcheck_status }}
-      not_at_target={{ mssql_postcheck_not_at_target | default([]) | length }}
+      instances={{ mssql_instances_targeted | default([]) | length }}
       pending_reboot={{ pending_reboot | default(false) }}
   changed_when: false
   tags:

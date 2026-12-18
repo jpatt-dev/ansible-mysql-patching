@@ -1,5 +1,5 @@
 ---
-# Phase 3: controlled WSUS installation against mock win_updates.
+# Phase 3: controlled multi-update WSUS installation against mock win_updates.
 # Production kill-switch remains false in role defaults; these tests enable it
 # explicitly to exercise the offline installation path.
 
@@ -12,17 +12,14 @@
     PHASE0_HOST: "{{ inventory_hostname }}"
   vars:
     mssql_execute_patch: true
-    mssql_patch_source: wsus
     mssql_wsus_remediation_enabled: true
-    mssql_installer_filename: ""
-    mssql_installer_sha256: ""
-    mssql_installer_source_location: ""
-    mssql_installer_pre_staged: false
     mssql_change_validated: true
     mssql_change_validation_source: phase3_offline_mock
     change_ticket_id: CHG0099999
     mssql_change_authorized_hosts:
       - h_wsus3_success
+      - h_wsus3_multi
+      - h_wsus3_mixed
       - h_wsus3_reresolve_drift
       - h_wsus3_unexpected_install
       - h_wsus3_install_fail
@@ -32,8 +29,7 @@
       - h_wsus3_reboot_auth
       - h_wsus3_reboot_unauth
       - h_wsus3_postcheck_fail
-      - h_wsus3_compliant
-      - h_wsus3_no_exe_fallback
+      - h_wsus3_none
       - h_wsus3_malformed_install
       - h_wsus3_installed_false
       - h_wsus3_gdr_ok
@@ -43,6 +39,8 @@
     mssql_wsus_min_window_remaining_minutes: 60
     mssql_reboot_authorized: true
     mssql_wsus_product_categories_by_major:
+      "15":
+        - SQL Server 2019
       "16":
         - SQL Server 2022
     scenarios:
@@ -51,6 +49,53 @@
         build_after: "16.0.4135.4"
         pending_reboot: false
         wsus_default_update: true
+      h_wsus3_multi:
+        build_before: "16.0.4125.3"
+        build_after: "16.0.4135.4"
+        pending_reboot: false
+        wsus_updates:
+          - id: p3-multi-aaaa-1111-111111111111
+            title: "Cumulative Update 15 for SQL Server 2022 (KB5041321)"
+            kb: ["5041321"]
+            categories: ["SQL Server 2022"]
+            installed: false
+          - id: p3-multi-bbbb-2222-222222222222
+            title: "Cumulative Update 16 for SQL Server 2022 (KB5046059)"
+            kb: ["5046059"]
+            categories: ["SQL Server 2022"]
+            installed: false
+      h_wsus3_mixed:
+        pending_reboot: false
+        instances:
+          - instance_id: MSSQL15.SQL2019
+            instance_name: SQL2019
+            is_default: false
+            service_name: MSSQL$SQL2019
+            agent_service_name: SQLAgent$SQL2019
+            registry_version: "15.0.4322.2"
+            edition: Enterprise Edition
+            build_before: "15.0.4322.2"
+            build_after: "15.0.4415.2"
+          - instance_id: MSSQL16.MSSQLSERVER
+            instance_name: MSSQLSERVER
+            is_default: true
+            service_name: MSSQLSERVER
+            agent_service_name: SQLSERVERAGENT
+            registry_version: "16.0.4125.3"
+            edition: Enterprise Edition
+            build_before: "16.0.4125.3"
+            build_after: "16.0.4135.4"
+        wsus_updates:
+          - id: p3-mixed-2019-1111-111111111111
+            title: "Cumulative Update 20 for SQL Server 2019 (KB5037331)"
+            kb: ["5037331"]
+            categories: ["SQL Server 2019"]
+            installed: false
+          - id: p3-mixed-2022-2222-222222222222
+            title: "Cumulative Update 15 for SQL Server 2022 (KB5041321)"
+            kb: ["5041321"]
+            categories: ["SQL Server 2022"]
+            installed: false
       h_wsus3_reresolve_drift:
         build_before: "16.0.4125.3"
         build_after: "16.0.4135.4"
@@ -104,19 +149,15 @@
         wsus_install_reboot_required: true
       h_wsus3_postcheck_fail:
         build_before: "16.0.4125.3"
-        build_after: "16.0.4125.3"
+        build_after: "16.0.4135.4"
         pending_reboot: false
         wsus_default_update: true
-      h_wsus3_compliant:
+        postcheck_fail: true
+      h_wsus3_none:
         build_before: "16.0.4135.4"
         build_after: "16.0.4135.4"
         pending_reboot: false
         wsus_updates: []
-      h_wsus3_no_exe_fallback:
-        build_before: "16.0.4125.3"
-        build_after: "16.0.4135.4"
-        pending_reboot: false
-        wsus_default_update: true
       h_wsus3_malformed_install:
         build_before: "16.0.4125.3"
         build_after: "16.0.4135.4"
@@ -176,24 +217,13 @@
         mssql_reboot_authorized: false
       when: inventory_hostname == 'h_wsus3_reboot_unauth'
 
-    - name: Request GDR servicing branch for plain-GDR install path
-      ansible.builtin.set_fact:
-        mssql_servicing_branch: GDR
-      when: inventory_hostname == 'h_wsus3_gdr_ok'
-
     - name: Write scenario
       ansible.builtin.copy:
         dest: "{{ playbook_dir }}/.state/{{ inventory_hostname }}.scenario"
         content: >-
           {{
             scenarios[inventory_hostname]
-            | combine({
-                'target_build': mssql_target_build,
-                'kb_id': mssql_kb_id,
-                'servicing_branch': mssql_servicing_branch,
-                'installer_sha256': '',
-                'free_disk_mb': 20480
-              })
+            | combine({'free_disk_mb': 20480})
             | to_nice_json
           }}
       delegate_to: localhost
@@ -208,6 +238,7 @@
         - "{{ playbook_dir }}/.state/{{ inventory_hostname }}.pending_cleared"
         - "{{ playbook_dir }}/.state/{{ inventory_hostname }}.wsus_search_count"
         - "{{ playbook_dir }}/.state/{{ inventory_hostname }}.wsus_last_search_guid"
+        - "{{ playbook_dir }}/.state/{{ inventory_hostname }}.wsus_last_search_guids"
         - "{{ playbook_dir }}/.state/{{ inventory_hostname }}.wsus_installed"
       delegate_to: localhost
 
@@ -239,14 +270,38 @@
           - mssql_wsus_install_ok | default(false) | bool
           - patch_attempted | bool
           - patch_status == 'success'
-          - mssql_installer_result_normalized == 'success'
-          - mssql_installer_return_code == 'not_available'
           - mssql_host_result.result == 'success'
           - mssql_host_result.patch_source == 'wsus'
+          - (mssql_host_result.selected_kbs | length) > 0
+          - (mssql_host_result.wsus_installed_guids | length) > 0
           - (pre_reboot_performed | default(false) | bool) == false
-          - (stage_status | default('n/a')) == 'n/a'
+          - (mssql_host_result.pre_builds | length) > 0
+          - (mssql_host_result.post_builds | length) > 0
         quiet: true
       when: inventory_hostname == 'h_wsus3_success'
+
+    - name: Assert multi-update install succeeds with exact set
+      ansible.builtin.assert:
+        that:
+          - mssql_wsus_install_ok | default(false) | bool
+          - (mssql_wsus_preinstall_guids | length) == 2
+          - (mssql_wsus_installed_guids | length) == 2
+          - mssql_wsus_installed_guids == mssql_wsus_preinstall_guids
+          - mssql_host_result.result == 'success'
+          - (mssql_host_result.selected_kbs | length) == 2
+        quiet: true
+      when: inventory_hostname == 'h_wsus3_multi'
+
+    - name: Assert mixed-major install succeeds
+      ansible.builtin.assert:
+        that:
+          - mssql_wsus_install_ok | default(false) | bool
+          - (mssql_wsus_host_majors | length) == 2
+          - (mssql_wsus_installed_guids | length) == 2
+          - mssql_host_result.result == 'success'
+          - (mssql_instances_targeted | length) == 2
+        quiet: true
+      when: inventory_hostname == 'h_wsus3_mixed'
 
     - name: Assert re-resolve GUID drift blocks install
       ansible.builtin.assert:
@@ -264,7 +319,6 @@
           - mssql_wsus_install_attempted | default(false) | bool
           - patch_status == 'failed'
           - mssql_host_result.result == 'failed'
-          - mssql_installer_result_normalized == 'failed'
         quiet: true
       when: inventory_hostname == 'h_wsus3_unexpected_install'
 
@@ -301,7 +355,6 @@
       ansible.builtin.assert:
         that:
           - mssql_wsus_install_ok | default(false) | bool
-          - patch_status == 'reboot_required' or (post_reboot_performed | default(false) | bool)
           - (post_reboot_performed | default(false) | bool)
           - (phase3_reboot_count | int) == 1
           - (pre_reboot_performed | default(false) | bool) == false
@@ -330,27 +383,17 @@
         quiet: true
       when: inventory_hostname == 'h_wsus3_postcheck_fail'
 
-    - name: Assert already-compliant WSUS host does not install
+    - name: Assert none_applicable does not install
       ansible.builtin.assert:
         that:
           - not (mssql_remediation_required | bool)
-          - mssql_wsus_resolve_status == 'already_compliant'
+          - mssql_wsus_resolve_status == 'none_applicable'
           - not (mssql_wsus_install_attempted | default(false) | bool)
           - not (patch_attempted | default(false) | bool)
-          - mssql_host_result.result == 'already_compliant'
+          - mssql_host_result.result == 'none_applicable'
+          - mssql_host_result.reason_code == 'NO_APPLICABLE_SQL_UPDATES'
         quiet: true
-      when: inventory_hostname == 'h_wsus3_compliant'
-
-    - name: Assert WSUS path never falls back to executable staging/apply
-      ansible.builtin.assert:
-        that:
-          - mssql_host_result.patch_source == 'wsus'
-          - (stage_status | default('n/a')) == 'n/a'
-          - mssql_installer_return_code == 'not_available'
-          - (pre_reboot_performed | default(false) | bool) == false
-          - mssql_wsus_install_attempted | default(false) | bool
-        quiet: true
-      when: inventory_hostname == 'h_wsus3_no_exe_fallback'
+      when: inventory_hostname == 'h_wsus3_none'
 
     - name: Assert insufficient remaining window after final resolve blocks install
       ansible.builtin.assert:
@@ -370,8 +413,6 @@
           - not (mssql_remediation_eligible | default(false) | bool)
           - precheck_status == 'blocked'
           - mssql_host_result.result == 'blocked'
-          - "'authorized' in (mssql_precheck_gates | map(attribute='detail') | join(' ') | lower)
-             or not (mssql_wsus_host_authorized | default(false) | bool)"
         quiet: true
       when: inventory_hostname == 'h_wsus3_unauthorized_host'
 
@@ -381,7 +422,6 @@
           - mssql_wsus_install_attempted | default(false) | bool
           - patch_status == 'failed'
           - mssql_host_result.result == 'failed'
-          - mssql_installer_result_normalized == 'failed'
           - "'malformed' in (mssql_failure_reason | default('') | lower)
              or 'malformed' in (mssql_apply_readiness_reason | default('') | lower)"
         quiet: true
@@ -398,14 +438,13 @@
         quiet: true
       when: inventory_hostname == 'h_wsus3_installed_false'
 
-    - name: Assert plain GDR update installs on GDR servicing branch
+    - name: Assert plain GDR update installs
       ansible.builtin.assert:
         that:
-          - mssql_servicing_branch == 'GDR'
           - mssql_wsus_install_attempted | default(false) | bool
           - mssql_wsus_install_ok | default(false) | bool
           - patch_status == 'success'
-          - "'GDR' in (mssql_wsus_update_title | default(''))"
+          - (mssql_wsus_selected_updates | map(attribute='title') | join(' ')) is search('GDR')
         quiet: true
       when: inventory_hostname == 'h_wsus3_gdr_ok'
 
@@ -417,12 +456,7 @@
     PHASE0_HOST: "{{ inventory_hostname }}"
   vars:
     mssql_execute_patch: true
-    mssql_patch_source: wsus
-    # Role default mssql_wsus_remediation_enabled=false must remain in force.
     mssql_wsus_remediation_enabled: false
-    mssql_installer_filename: ""
-    mssql_installer_sha256: ""
-    mssql_installer_source_location: ""
     mssql_change_validated: true
     change_ticket_id: CHG0099999
     mssql_change_authorized_hosts:
@@ -441,9 +475,6 @@
             "build_before": "16.0.4125.3",
             "build_after": "16.0.4135.4",
             "pending_reboot": false,
-            "target_build": "16.0.4135.4",
-            "kb_id": "KB5041321",
-            "servicing_branch": "CU",
             "free_disk_mb": 20480,
             "wsus_default_update": true
           }
@@ -457,6 +488,7 @@
         - "{{ playbook_dir }}/.state/{{ inventory_hostname }}.wsus_installed"
         - "{{ playbook_dir }}/.state/{{ inventory_hostname }}.wsus_search_count"
         - "{{ playbook_dir }}/.state/{{ inventory_hostname }}.wsus_last_search_guid"
+        - "{{ playbook_dir }}/.state/{{ inventory_hostname }}.wsus_last_search_guids"
       delegate_to: localhost
   roles:
     - role: mssql_patch
@@ -480,11 +512,7 @@
     PHASE0_HOST: "{{ inventory_hostname }}"
   vars:
     mssql_execute_patch: true
-    mssql_patch_source: wsus
     mssql_wsus_remediation_enabled: true
-    mssql_installer_filename: ""
-    mssql_installer_sha256: ""
-    mssql_installer_source_location: ""
     mssql_change_validated: true
     change_ticket_id: CHG0099999
     mssql_change_authorized_hosts:
@@ -497,7 +525,6 @@
     mssql_wsus_product_categories_by_major:
       "16":
         - SQL Server 2022
-    # Attempt to empty a defaults-style list; code-owned literal must still enforce.
     mssql_internal_safety_fact_names: []
   tasks:
     - name: Inject patch_status collision
@@ -505,7 +532,7 @@
         patch_status: success
       when: inventory_hostname == 'h_wsus3_fact_override'
 
-    - name: Inject mssql_job_started_at collision (former bypass vector)
+    - name: Inject mssql_job_started_at collision
       ansible.builtin.set_fact:
         mssql_job_started_at: "2020-01-01T00:00:00Z"
       when: inventory_hostname == 'h_wsus3_fact_started_at'

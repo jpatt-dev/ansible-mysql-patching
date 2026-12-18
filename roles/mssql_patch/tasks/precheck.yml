@@ -55,17 +55,28 @@
   tags:
     - precheck
 
-- name: Gate — patch definition loaded
+- name: Gate — verified WSUS product category map present
   ansible.builtin.set_fact:
     mssql_precheck_gates: >-
       {{
         mssql_precheck_gates + [{
-          'id': 'patch_definition',
+          'id': 'wsus_product_categories',
           'status': (
-            'passed' if ((kb_id | default('') | length) > 0)
+            'passed'
+            if (
+              (mssql_wsus_product_categories_by_major is mapping)
+              and ((mssql_wsus_product_categories_by_major | length) > 0)
+            )
             else 'blocked'
           ),
-          'detail': kb_id | default('missing')
+          'detail': (
+            'majors_mapped=' ~ (mssql_wsus_product_categories_by_major.keys() | list | join(','))
+            if (
+              (mssql_wsus_product_categories_by_major is mapping)
+              and ((mssql_wsus_product_categories_by_major | length) > 0)
+            )
+            else 'mssql_wsus_product_categories_by_major empty or not a mapping'
+          )
         }]
       }}
   when: not (patching_exception_active | default(false) | bool)
@@ -96,7 +107,7 @@
   tags:
     - precheck
 
-- name: Gate — blocked instances (branch/major/unknown)
+- name: Gate — blocked instances
   ansible.builtin.set_fact:
     mssql_precheck_gates: >-
       {{
@@ -105,13 +116,12 @@
           'status': (
             'blocked' if ((mssql_instances_blocked | default([]) | length) > 0)
             else (
-              'passed' if ((mssql_instances_needing_patch | default([]) | length) > 0 or (mssql_instances_already_compliant | default([]) | length) > 0)
+              'passed' if ((mssql_instances_needing_patch | default([]) | length) > 0)
               else 'warning'
             )
           ),
           'detail': (
             'applicable=' ~ (mssql_instances_needing_patch | default([]) | length | string)
-            ~ ', compliant=' ~ (mssql_instances_already_compliant | default([]) | length | string)
             ~ ', blocked=' ~ (mssql_instances_blocked | default([]) | length | string)
           )
         }]
@@ -218,87 +228,6 @@
   when:
     - not (patching_exception_active | default(false) | bool)
     - mssql_connectivity_ok | bool
-  changed_when: false
-  tags:
-    - precheck
-
-- name: Gate — installer source configured (executable source only)
-  ansible.builtin.set_fact:
-    mssql_precheck_gates: >-
-      {{
-        mssql_precheck_gates + [{
-          'id': 'installer_source',
-          'status': (
-            'passed'
-            if (
-              (mssql_installer_pre_staged | default(false) | bool)
-              or ((mssql_installer_source_location | default('') | length) > 0)
-            )
-            else 'blocked'
-          ),
-          'detail': (
-            'pre_staged'
-            if (mssql_installer_pre_staged | default(false) | bool)
-            else (
-              mssql_installer_source_location
-              if ((mssql_installer_source_location | default('') | length) > 0)
-              else 'mssql_installer_source_location unset and not pre_staged'
-            )
-          )
-        }]
-      }}
-  when:
-    - not (patching_exception_active | default(false) | bool)
-    - (mssql_patch_source | default('')) == 'executable'
-  changed_when: false
-  tags:
-    - precheck
-
-- name: Gate — checksum policy (executable source only)
-  ansible.builtin.set_fact:
-    mssql_precheck_gates: >-
-      {{
-        mssql_precheck_gates + [{
-          'id': 'checksum',
-          'status': (
-            'blocked'
-            if (
-              (mssql_require_installer_checksum | default(true) | bool)
-              and ((mssql_definition_checksum_value | default('') | length) == 0)
-            )
-            else 'passed'
-          ),
-          'detail': (
-            'checksum required but missing in patch definition'
-            if (
-              (mssql_require_installer_checksum | default(true) | bool)
-              and ((mssql_definition_checksum_value | default('') | length) == 0)
-            )
-            else 'checksum policy satisfied or not required'
-          )
-        }]
-      }}
-  when:
-    - not (patching_exception_active | default(false) | bool)
-    - (mssql_patch_source | default('')) == 'executable'
-  changed_when: false
-  tags:
-    - precheck
-
-- name: Gate — not_applicable source builds
-  ansible.builtin.set_fact:
-    mssql_precheck_gates: >-
-      {{
-        mssql_precheck_gates + [{
-          'id': 'allowed_source_builds',
-          'status': (
-            'blocked' if ((mssql_instances_not_applicable | default([]) | length) > 0)
-            else 'passed'
-          ),
-          'detail': 'not_applicable=' ~ (mssql_instances_not_applicable | default([]) | length | string)
-        }]
-      }}
-  when: not (patching_exception_active | default(false) | bool)
   changed_when: false
   tags:
     - precheck
@@ -418,33 +347,38 @@
   tags:
     - precheck
 
-- name: Derive mssql_remediation_required
-  ansible.builtin.set_fact:
-    mssql_remediation_required: >-
-      {{
-        not (
-          ((mssql_instances_targeted | default([]) | length) > 0)
-          and ((mssql_instances_blocked | default([]) | length) == 0)
-          and (
-            (
-              mssql_instances_targeted | default([])
-              | selectattr('probe_ok', 'equalto', true)
-              | selectattr('applicability.status', 'equalto', 'already_compliant')
-              | list | length
-            ) == (mssql_instances_targeted | default([]) | length)
-          )
-        )
-      }}
-  changed_when: false
-  tags:
-    - precheck
-
 - name: Resolve WSUS update candidacy (read-only)
   ansible.builtin.include_tasks: wsus_resolve.yml
   when:
     - not (patching_exception_active | default(false) | bool)
-    - (mssql_patch_source | default('')) == 'wsus'
     - mssql_connectivity_ok | default(false) | bool
+    - ((mssql_instances_blocked | default([]) | length) == 0)
+    - not (mssql_topology_blocked | default(false) | bool)
+    - ((mssql_instances_targeted | default([]) | length) > 0)
+  tags:
+    - precheck
+
+- name: Mark resolve skipped when discovery already blocked
+  ansible.builtin.set_fact:
+    mssql_wsus_resolve_status: "{{ mssql_wsus_resolve_status | default('skipped') }}"
+    mssql_wsus_resolve_reason: >-
+      {{
+        mssql_wsus_resolve_reason | default(
+          'WSUS resolve skipped because discovery/topology blocked remediation'
+        )
+      }}
+  when:
+    - not (patching_exception_active | default(false) | bool)
+    - mssql_wsus_resolve_status is not defined
+      or (mssql_wsus_resolve_status | default('')) == ''
+  changed_when: false
+  tags:
+    - precheck
+
+- name: Derive mssql_remediation_required from verified WSUS selection
+  ansible.builtin.set_fact:
+    mssql_remediation_required: "{{ (mssql_wsus_resolve_status | default('')) == 'available' }}"
+  changed_when: false
   tags:
     - precheck
 
@@ -456,10 +390,10 @@
           'id': 'wsus_resolve',
           'status': (
             'passed'
-            if (mssql_wsus_resolve_status | default('') in ['available', 'already_compliant'])
+            if (mssql_wsus_resolve_status | default('') in ['available', 'none_applicable'])
             else (
               'failed'
-              if (mssql_wsus_resolve_status | default('') == 'failed')
+              if (mssql_wsus_resolve_status | default('') in ['failed', 'skipped'])
               else 'blocked'
             )
           ),
@@ -470,9 +404,7 @@
           )
         }]
       }}
-  when:
-    - not (patching_exception_active | default(false) | bool)
-    - (mssql_patch_source | default('')) == 'wsus'
+  when: not (patching_exception_active | default(false) | bool)
   changed_when: false
   tags:
     - precheck
@@ -503,7 +435,6 @@
       }}
   when:
     - not (patching_exception_active | default(false) | bool)
-    - (mssql_patch_source | default('')) == 'wsus'
   changed_when: false
   tags:
     - precheck
@@ -520,7 +451,6 @@
       }}
   when:
     - not (patching_exception_active | default(false) | bool)
-    - (mssql_patch_source | default('')) == 'wsus'
     - mssql_execute_patch | default(false) | bool
     - mssql_remediation_required | default(true) | bool
     - not (mssql_wsus_remediation_enabled | default(false) | bool)
@@ -555,7 +485,6 @@
       }}
   when:
     - not (patching_exception_active | default(false) | bool)
-    - (mssql_patch_source | default('')) == 'wsus'
     - mssql_wsus_remediation_enabled | default(false) | bool
     - mssql_execute_patch | default(false) | bool
     - mssql_remediation_required | default(true) | bool
@@ -578,7 +507,6 @@
       }}
   when:
     - not (patching_exception_active | default(false) | bool)
-    - (mssql_patch_source | default('')) == 'wsus'
     - mssql_wsus_remediation_enabled | default(false) | bool
   changed_when: false
   tags:
@@ -603,7 +531,6 @@
       }}
   when:
     - not (patching_exception_active | default(false) | bool)
-    - (mssql_patch_source | default('')) == 'wsus'
     - mssql_wsus_remediation_enabled | default(false) | bool
     - mssql_execute_patch | default(false) | bool
     - mssql_remediation_required | default(true) | bool
@@ -631,7 +558,6 @@
       }}
   when:
     - not (patching_exception_active | default(false) | bool)
-    - (mssql_patch_source | default('')) == 'wsus'
     - mssql_wsus_remediation_enabled | default(false) | bool
     - mssql_execute_patch | default(false) | bool
     - mssql_remediation_required | default(true) | bool
@@ -669,33 +595,24 @@
         and not (mssql_topology_blocked | default(false) | bool)
         and not (mssql_instance_scope_blocked | default(false) | bool)
         and ((mssql_instances_blocked | default([]) | length) == 0)
-        and ((mssql_instances_not_applicable | default([]) | length) == 0)
         and (mssql_pending_reboot_known | default(false) | bool)
         and not (
           (pending_reboot | default(false) | bool)
           and (mssql_remediation_required | default(true) | bool)
         )
+        and (mssql_wsus_remediation_enabled | default(false) | bool)
         and (
           (
-            (mssql_patch_source | default('')) == 'executable'
+            not (mssql_remediation_required | default(false) | bool)
+            and (mssql_wsus_resolve_status | default('')) == 'none_applicable'
           )
           or (
-            (mssql_patch_source | default('')) == 'wsus'
-            and (mssql_wsus_remediation_enabled | default(false) | bool)
-            and (
-              (
-                not (mssql_remediation_required | default(true) | bool)
-                and (mssql_wsus_resolve_status | default('')) == 'already_compliant'
-              )
-              or (
-                (mssql_remediation_required | default(true) | bool)
-                and (mssql_wsus_resolve_status | default('')) == 'available'
-                and (mssql_change_validated | default(false) | bool)
-                and ((change_ticket_id | default('') | string | trim | length) > 0)
-                and (mssql_wsus_host_authorized | default(false) | bool)
-                and (mssql_wsus_window_active | default(false) | bool)
-              )
-            )
+            (mssql_remediation_required | default(false) | bool)
+            and (mssql_wsus_resolve_status | default('')) == 'available'
+            and (mssql_change_validated | default(false) | bool)
+            and ((change_ticket_id | default('') | string | trim | length) > 0)
+            and (mssql_wsus_host_authorized | default(false) | bool)
+            and (mssql_wsus_window_active | default(false) | bool)
           )
         )
       }}
@@ -708,7 +625,7 @@
     msg: >-
       precheck host={{ inventory_hostname }}
       status={{ precheck_status }}
-      source={{ mssql_patch_source | default('') }}
+      source=wsus
       eligible={{ mssql_remediation_eligible }}
       remediation_required={{ mssql_remediation_required }}
       wsus_status={{ mssql_wsus_resolve_status | default('n/a') }}

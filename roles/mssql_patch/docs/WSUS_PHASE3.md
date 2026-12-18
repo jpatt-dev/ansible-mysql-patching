@@ -1,4 +1,4 @@
-# WSUS Phase 3 — controlled installation
+# MSSQL WSUS-only patching
 
 ## Status
 
@@ -10,23 +10,22 @@ Enable only after:
 1. Client ServiceNow/AAP change-validation workflow is integrated.
 2. `mssql_wsus_product_categories_by_major` is populated with DEV-verified
    product category strings (no generic fallback).
-3. Offline Phase 3 regression and controlled DEV review are complete.
+3. Offline regression and controlled DEV review are complete.
 
-## Job Template pin (required)
+## Architecture
 
-The client MSSQL AAP job template **must** set:
+WSUS-only installation via `ansible.windows.win_updates`:
 
-```yaml
-mssql_patch_source: wsus
-```
+- `server_selection: managed_server`
+- verified SQL product `category_names` from host-discovered majors
+- anchored KB `accept_list` (`^{digits}$`, `^KB{digits}$`)
+- `reboot: false` (Ansible owns authorized post-patch reboot)
 
-as a **non-prompted** job-template / survey-fixed variable.
+There is **no** executable staging, checksum validation, source selection,
+or mandatory operator KB / major / branch / target-build input.
 
-- Do **not** expose `executable` as a survey choice on the WSUS MSSQL workflow.
-- Keep the legacy executable path on a separate job template / workflow.
-- There is no automatic fallback from WSUS to executable installation.
-- `mssql_execute_patch` and `mssql_wsus_remediation_enabled` are job-template /
-  controlled-environment settings — **not** ServiceNow workflow outputs.
+SQL instances, versions, and builds are discovered dynamically. Mixed majors
+across hosts and within a host are supported.
 
 ## Inventory boundary (required)
 
@@ -35,101 +34,44 @@ in this repository to `hosts: all`.
 
 Required controls:
 
-1. Use a dedicated AAP inventory whose membership is **only approved MSSQL hosts**.
-2. Keep `patch_require_explicit_limit: true`.
-3. Every launch must supply an explicit Limit that is **not** `all`, `*`, or
-   `mssql_hosts` (see `patch_unsafe_targets`).
-4. Inventory membership is an additional boundary, not a replacement for Limit
-   validation.
+1. Dedicated AAP inventory whose membership is only approved MSSQL hosts.
+2. `patch_require_explicit_limit: true`.
+3. Explicit Limit that is not `all`, `*`, or `mssql_hosts`.
+4. Serial execution (`patch_serial`).
 
-## Path separation
+## Selection and revalidation
 
-| Source | Tasks | Notes |
-|--------|-------|-------|
-| `executable` | `reboot(pre)` → `stage` → `apply` → `reboot(post)` | Legacy EXE path (isolated JT) |
-| `wsus` | `apply_wsus` → `reboot(post)` | No pre-patch reboot; no EXE staging |
+1. Search managed WSUS with verified product categories for majors on the host.
+2. Positively verify each module-selected update (SQL identity, category match,
+   major-year title signal, plain CU **or** plain GDR). CU+GDR titles fail closed.
+3. Accept **all** positively verified MSSQL updates (multi-update supported).
+4. Build a non-empty anchored KB accept_list. Empty selection never means install everything.
+5. Immediately before install, re-resolve with the effective accept_list and require
+   exact GUID set + accept_list match. Block unexpected, malformed, or drifted results.
+6. Revalidate maintenance window remaining time after final resolve.
 
-## Residual risk: GUID cannot be pinned
-
-`ansible.windows.win_updates` does **not** accept an update GUID as an
-install pin. This role uses:
-
-- `server_selection: managed_server`
-- verified product `category_names`
-- anchored KB `accept_list` patterns (`^{digits}$`, `^KB{digits}$`)
-- `reboot: false`
-
-Mitigations:
-
-1. Fail-closed resolve requiring exactly one module-selected update.
-2. Re-resolve immediately before install; block if GUID/KB/categories drift.
-3. Revalidate maintenance window after final resolve (minimum remaining duration).
-4. Post-install validation of typed result fields, exact GUID, and `installed: true`.
-
-Residual TOCTOU risk remains between the final search and install if the
-managed catalog changes in that window.
-
-## Servicing branch policy
-
-Plain CU titles and plain GDR titles are accepted when they match the requested
-`mssql_servicing_branch`. Titles that signal **both** CU and GDR remain
-**fail-closed** until the DBA team approves an explicit combined-branch policy.
-Do not invent title conventions beyond verified CU / GDR markers.
+Successful search with zero applicable SQL updates is `none_applicable` — distinct
+from failed discovery or ambiguous selection. The role does **not** claim exact
+target-build compliance.
 
 ## Change-validation integration contract
 
-Do **not** implement ServiceNow API calls in this role. The client's common
-ServiceNow repository owns change creation and validation through its dedicated
-MSSQL AAP workflow.
+Reuse the common ServiceNow/AAP workflow. This role does **not** implement a
+ServiceNow API client.
 
-### Variables the ServiceNow workflow is authorized to publish
+Workflow may publish only:
 
-Only verified change information and affected hosts:
+- `mssql_change_validated`
+- `mssql_change_validation_source`
+- `change_ticket_id`
+- `mssql_change_authorized_hosts` (affected CIs)
+- `mssql_maintenance_window_start` / `mssql_maintenance_window_end`
 
-| Variable | Required | Meaning |
-|----------|----------|---------|
-| `mssql_change_validated` | yes (`true`) | Upstream workflow confirmed the change is approved/implementable |
-| `change_ticket_id` | yes (non-empty) | Change record identifier (for example `CHG0123456`) |
-| `mssql_change_validation_source` | recommended | Provenance string (for example `servicenow_mssql_aap_workflow`) |
-| `mssql_change_authorized_hosts` | yes (non-empty list) | Inventory hostnames from verified affected CIs; each target must be present |
-| `mssql_maintenance_window_start` / `end` | yes when remediating | UTC ISO-8601 window from the verified change |
+Do **not** publish internal safety facts (`patch_status`, `mssql_remediation_eligible`,
+`mssql_wsus_*` resolve/install facts, etc.). Launch overrides of those facts fail closed.
 
-### Must not be published by the ServiceNow workflow
+## Residual risk
 
-- `mssql_patch_source` (job-template pin only)
-- `mssql_wsus_remediation_enabled` (controlled environment / JT only)
-- `mssql_execute_patch` (execution authorization / JT only)
-- Any internal role safety facts (code-owned reserved list in `tasks/main.yml`),
-  including for example `mssql_job_started_at`, `patch_status`,
-  `mssql_remediation_eligible`, `mssql_wsus_resolve_status`,
-  `mssql_host_result`, reboot/pending-reboot outcomes, and lifecycle flags
-
-Also rejected:
-
-- Operator survey boolean alone without `mssql_change_validated=true`
-- Empty `change_ticket_id`
-- Empty or malformed `mssql_change_authorized_hosts`
-- Duplicate ServiceNow REST calls inside `mssql_patch`
-- Survey choice of `mssql_patch_source=executable` on the WSUS JT
-- Emptying or rewriting the reserved safety-fact list via extra vars
-
-### Suggested AAP composition
-
-1. ServiceNow workflow validates the change and publishes only the authorized
-   change/host variables above (including `mssql_change_authorized_hosts` from
-   verified affected CIs).
-2. MSSQL WSUS job template pins `mssql_patch_source: wsus` (non-prompted), sets
-   execution/remediation controls for that environment, and consumes workflow
-   change outputs.
-3. Only then may `mssql_wsus_remediation_enabled` be true in that controlled
-   environment.
-
-## Outcome normalization
-
-WSUS installs set existing role facts:
-
-- `patch_attempted`, `patch_status` (`success` / `reboot_required` / `failed` / `blocked`)
-- `mssql_installer_result_normalized` (`success` / `reboot_required` / `failed`)
-- `mssql_installer_return_code: not_available` (never fabricate EXE return codes)
-- `mssql_reboot_required` from typed `win_updates.reboot_required`
-- Additive WSUS evidence fields on the host result (`wsus_*`)
+`win_updates` cannot pin by GUID. Mitigations: verified categories, anchored KB
+filters, mandatory pre-install re-resolve with set equality, typed install-result
+validation. Residual TOCTOU remains between final search and install.

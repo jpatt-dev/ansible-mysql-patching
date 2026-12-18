@@ -1,18 +1,8 @@
-# Shared survey/runtime inputs for Phase 0/2 simulated hosts.
-mssql_patch_source: executable
-mssql_kb_id: KB5041321
-mssql_sql_product_major_version: "16"
-mssql_servicing_branch: CU
-mssql_target_build: "16.0.4135.4"
-mssql_installer_filename: sqlserver2022-cu.exe
-mssql_installer_sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-mssql_installer_source_location: "C:\\mock\\artifactory\\mssql"
-mssql_require_installer_checksum: true
+# Shared runtime inputs for offline WSUS simplified tests.
 change_ticket_id: CHG001
 patch_require_explicit_limit: true
 mssql_report_write_files: true
 mssql_report_dir: /tmp/mssql_phase0_reports
-# Inherit role default mssql_pre_patch_reboot_mode: never
 mssql_post_patch_reboot_mode: if_required
 mssql_reboot_authorized: false
 mssql_maintenance_window_start: ""
@@ -21,5 +11,7 @@ mssql_connectivity_recheck_timeout: 5
 # Synthetic verified major→category mapping for offline WSUS tests only.
 # Production defaults keep this empty until DEV metadata is available.
 mssql_wsus_product_categories_by_major:
+  "15":
+    - SQL Server 2019
   "16":
     - SQL Server 2022

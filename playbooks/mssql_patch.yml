@@ -33,4 +33,4 @@
           {{ hostvars[inventory_hostname].mssql_host_result.reason | default('') }}
       when: >-
         (hostvars[inventory_hostname].mssql_host_result.result | default('unknown'))
-        not in ['success', 'already_compliant', 'exempt']
+        not in ['success', 'none_applicable', 'exempt']

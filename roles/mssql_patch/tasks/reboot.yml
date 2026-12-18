@@ -27,11 +27,10 @@
 
 - name: Derive apply reboot signal for post phase
   ansible.builtin.set_fact:
-    # Post-install reboot is driven only by installer outcome signals set during Apply.
+    # Post-install reboot is driven only by WSUS install outcome signals.
     mssql_apply_reboot_required: >-
       {{
         (mssql_reboot_required | default(false) | bool)
-        or ((mssql_installer_result_normalized | default('')) == 'reboot_required')
         or ((patch_status | default('')) == 'reboot_required')
       }}
   when: mssql_reboot_phase == 'post'
@@ -90,7 +89,7 @@
   ansible.builtin.set_fact:
     mssql_reboot_host_excluded: >-
       {{
-        ((patch_status | default('')) in ['already_compliant', 'blocked', 'failed'])
+        ((patch_status | default('')) in ['none_applicable', 'blocked', 'failed'])
         or (not (mssql_remediation_eligible | default(false) | bool))
         or (patching_exception_active | default(false) | bool)
         or (

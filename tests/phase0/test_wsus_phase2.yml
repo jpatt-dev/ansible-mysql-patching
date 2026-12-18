@@ -1,7 +1,7 @@
 ---
-# Phase 2: WSUS source selection and read-only resolve against mock win_updates.
+# Phase 2: WSUS resolve — multi-update, mixed majors, OS exclusion, empty/ambiguous/malformed.
 
-- name: Phase 2 — WSUS resolve and source-selection safety
+- name: Phase 2 — WSUS resolve safety
   hosts: mssql_hosts
   gather_facts: false
   serial: 1
@@ -10,12 +10,9 @@
     PHASE0_HOST: "{{ inventory_hostname }}"
   vars:
     mssql_execute_patch: false
-    mssql_patch_source: wsus
-    mssql_installer_filename: ""
-    mssql_installer_sha256: ""
-    mssql_installer_source_location: ""
-    mssql_installer_pre_staged: false
     mssql_wsus_product_categories_by_major:
+      "15":
+        - SQL Server 2019
       "16":
         - SQL Server 2022
     scenarios:
@@ -24,12 +21,75 @@
         build_after: "16.0.4135.4"
         pending_reboot: false
         wsus_default_update: true
-      h_wsus_windows_kb:
+      h_wsus_multi:
         build_before: "16.0.4125.3"
         build_after: "16.0.4135.4"
         pending_reboot: false
         wsus_updates:
-          - id: aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee
+          - id: multi-aaaa-1111-1111-111111111111
+            title: "Cumulative Update 15 for SQL Server 2022 (KB5041321)"
+            kb: ["5041321"]
+            categories: ["SQL Server 2022"]
+            installed: false
+          - id: multi-bbbb-2222-2222-222222222222
+            title: "Cumulative Update 16 for SQL Server 2022 (KB5046059)"
+            kb: ["5046059"]
+            categories: ["SQL Server 2022"]
+            installed: false
+      h_wsus_mixed:
+        pending_reboot: false
+        instances:
+          - instance_id: MSSQL15.SQL2019
+            instance_name: SQL2019
+            is_default: false
+            service_name: MSSQL$SQL2019
+            agent_service_name: SQLAgent$SQL2019
+            registry_version: "15.0.4322.2"
+            edition: Enterprise Edition
+            build_before: "15.0.4322.2"
+            build_after: "15.0.4415.2"
+          - instance_id: MSSQL16.MSSQLSERVER
+            instance_name: MSSQLSERVER
+            is_default: true
+            service_name: MSSQLSERVER
+            agent_service_name: SQLSERVERAGENT
+            registry_version: "16.0.4125.3"
+            edition: Enterprise Edition
+            build_before: "16.0.4125.3"
+            build_after: "16.0.4135.4"
+        wsus_updates:
+          - id: mixed-2019-1111-1111-111111111111
+            title: "Cumulative Update 20 for SQL Server 2019 (KB5037331)"
+            kb: ["5037331"]
+            categories: ["SQL Server 2019"]
+            installed: false
+          - id: mixed-2022-2222-2222-222222222222
+            title: "Cumulative Update 15 for SQL Server 2022 (KB5041321)"
+            kb: ["5041321"]
+            categories: ["SQL Server 2022"]
+            installed: false
+      h_wsus_os_exclude:
+        build_before: "16.0.4125.3"
+        build_after: "16.0.4135.4"
+        pending_reboot: false
+        wsus_return_all: true
+        wsus_updates:
+          - id: sql-ok-5555-5555-555555555555
+            title: "Cumulative Update 15 for SQL Server 2022 (KB5041321)"
+            kb: ["5041321"]
+            categories: ["SQL Server 2022"]
+            installed: false
+          - id: os-bad-6666-6666-666666666666
+            title: "2024-01 Cumulative Update for Windows Server 2022 (KB5041321)"
+            kb: ["5041321"]
+            categories: ["Windows Server 2022"]
+            installed: false
+      h_wsus_os_only:
+        build_before: "16.0.4125.3"
+        build_after: "16.0.4135.4"
+        pending_reboot: false
+        wsus_updates:
+          - id: os-only-7777-7777-777777777777
             title: "2024-01 Cumulative Update for Windows Server 2022 (KB5041321)"
             kb: ["5041321"]
             categories: ["Windows Server 2022"]
@@ -39,103 +99,27 @@
         build_after: "16.0.4135.4"
         pending_reboot: false
         wsus_updates:
-          - id: 11111111-1111-1111-1111-111111111111
+          - id: wrong-major-1111-1111-111111111111
             title: "Cumulative Update 15 for SQL Server 2019 (KB5041321)"
             kb: ["5041321"]
             categories: ["SQL Server 2022"]
             installed: false
-      h_wsus_wrong_branch:
+      h_wsus_no_branch:
         build_before: "16.0.4125.3"
         build_after: "16.0.4135.4"
         pending_reboot: false
         wsus_updates:
-          - id: 22222222-2222-2222-2222-222222222222
-            title: "Security Update for SQL Server 2022 GDR (KB5041321)"
+          - id: no-branch-2222-2222-222222222222
+            title: "Update for SQL Server 2022 (KB5041321)"
             kb: ["5041321"]
             categories: ["SQL Server 2022"]
             installed: false
-      h_wsus_ambiguous:
-        build_before: "16.0.4125.3"
-        build_after: "16.0.4135.4"
-        pending_reboot: false
-        wsus_updates:
-          - id: 33333333-3333-3333-3333-333333333333
-            title: "Cumulative Update 15 for SQL Server 2022 (KB5041321)"
-            kb: ["5041321"]
-            categories: ["SQL Server 2022"]
-            installed: false
-          - id: 44444444-4444-4444-4444-444444444444
-            title: "Cumulative Update 16 for SQL Server 2022 (KB5041321)"
-            kb: ["5041321"]
-            categories: ["SQL Server 2022"]
-            installed: false
-      h_wsus_extra_unexpected:
-        build_before: "16.0.4125.3"
-        build_after: "16.0.4135.4"
-        pending_reboot: false
-        wsus_return_all: true
-        wsus_updates:
-          - id: 55555555-5555-5555-5555-555555555555
-            title: "Cumulative Update 15 for SQL Server 2022 (KB5041321)"
-            kb: ["5041321"]
-            categories: ["SQL Server 2022"]
-            installed: false
-          - id: 66666666-6666-6666-6666-666666666666
-            title: "2024-01 Cumulative Update for Windows Server 2022 (KB5041321)"
-            kb: ["5041321"]
-            categories: ["Windows Server 2022"]
-            installed: false
-      h_wsus_missing_meta:
-        build_before: "16.0.4125.3"
-        build_after: "16.0.4135.4"
-        pending_reboot: false
-        wsus_preserve_raw_meta: true
-        wsus_updates:
-          - id: 77777777-7777-7777-7777-777777777777
-            title: ""
-            kb: ["5041321"]
-            categories: ["SQL Server 2022"]
-            installed: false
-      h_wsus_malformed_meta:
-        build_before: "16.0.4125.3"
-        build_after: "16.0.4135.4"
-        pending_reboot: false
-        wsus_preserve_raw_meta: true
-        wsus_return_all: true
-        wsus_updates:
-          - id: 88888888-8888-8888-8888-888888888888
-            title: "Cumulative Update 15 for SQL Server 2022 (KB5041321)"
-            kb: "5041321"
-            categories: ["SQL Server 2022"]
-      h_wsus_search_fail:
-        build_before: "16.0.4125.3"
-        build_after: "16.0.4135.4"
-        pending_reboot: false
-        wsus_search_fail: true
-      h_wsus_search_partial:
-        build_before: "16.0.4125.3"
-        build_after: "16.0.4135.4"
-        pending_reboot: false
-        wsus_search_fail: true
-        wsus_search_partial_updates: true
-        wsus_return_all: true
-        wsus_updates:
-          - id: 99999999-9999-9999-9999-999999999999
-            title: "Cumulative Update 15 for SQL Server 2022 (KB5041321)"
-            kb: ["5041321"]
-            categories: ["SQL Server 2022"]
-            installed: false
-      h_wsus_zero:
-        build_before: "16.0.4125.3"
-        build_after: "16.0.4135.4"
-        pending_reboot: false
-        wsus_updates: []
       h_wsus_branch_ambiguous:
         build_before: "16.0.4125.3"
         build_after: "16.0.4135.4"
         pending_reboot: false
         wsus_updates:
-          - id: aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa
+          - id: ambig-aaaa-aaaa-aaaa-aaaaaaaaaaaa
             title: "Cumulative Update 15 for SQL Server 2022 GDR (KB5041321)"
             kb: ["5041321"]
             categories: ["SQL Server 2022"]
@@ -150,29 +134,92 @@
             kb: ["5041321"]
             categories: ["SQL Server 2022"]
             installed: false
-      h_wsus_compliant:
-        build_before: "16.0.4135.4"
+      h_wsus_malformed:
+        build_before: "16.0.4125.3"
+        build_after: "16.0.4135.4"
+        pending_reboot: false
+        wsus_preserve_raw_meta: true
+        wsus_return_all: true
+        wsus_updates:
+          - id: malformed-8888-8888-888888888888
+            title: "Cumulative Update 15 for SQL Server 2022 (KB5041321)"
+            kb: "5041321"
+            categories: ["SQL Server 2022"]
+      h_wsus_missing_meta:
+        build_before: "16.0.4125.3"
+        build_after: "16.0.4135.4"
+        pending_reboot: false
+        wsus_preserve_raw_meta: true
+        wsus_updates:
+          - id: missing-meta-7777-7777-777777777777
+            title: ""
+            kb: ["5041321"]
+            categories: ["SQL Server 2022"]
+            installed: false
+      h_wsus_search_fail:
+        build_before: "16.0.4125.3"
+        build_after: "16.0.4135.4"
+        pending_reboot: false
+        wsus_search_fail: true
+      h_wsus_search_partial:
+        build_before: "16.0.4125.3"
+        build_after: "16.0.4135.4"
+        pending_reboot: false
+        wsus_search_fail: true
+        wsus_search_partial_updates: true
+        wsus_return_all: true
+        wsus_updates:
+          - id: partial-9999-9999-999999999999
+            title: "Cumulative Update 15 for SQL Server 2022 (KB5041321)"
+            kb: ["5041321"]
+            categories: ["SQL Server 2022"]
+            installed: false
+      h_wsus_zero:
+        build_before: "16.0.4125.3"
         build_after: "16.0.4135.4"
         pending_reboot: false
         wsus_updates: []
-      h_wsus_compliant_probe_fail:
-        build_before: "16.0.4135.4"
+      h_wsus_no_categories:
+        build_before: "16.0.4125.3"
         build_after: "16.0.4135.4"
         pending_reboot: false
-        probe_fail: true
         wsus_default_update: true
       h_wsus_exec_blocked:
         build_before: "16.0.4125.3"
         build_after: "16.0.4135.4"
         pending_reboot: false
         wsus_default_update: true
-      h_pre_reboot_unauth:
+      h_topology_clustered:
+        build_before: "16.0.4125.3"
+        build_after: "16.0.4135.4"
+        pending_reboot: false
+        is_clustered: true
+        cluster_service_present: true
+        wsus_default_update: true
+      h_topology_probe_fail:
+        build_before: "16.0.4125.3"
+        build_after: "16.0.4135.4"
+        pending_reboot: false
+        probe_fail: true
+        wsus_default_update: true
+      h_topology_unknown_version:
+        build_before: "16.0.4125.3"
+        build_after: "16.0.4135.4"
+        pending_reboot: false
+        unknown_version: true
+        wsus_default_update: true
+      h_pending_reboot:
         build_before: "16.0.4125.3"
         build_after: "16.0.4135.4"
         pending_reboot: true
         wsus_default_update: true
+      h_pending_malformed:
+        build_before: "16.0.4125.3"
+        build_after: "16.0.4135.4"
+        pending_reboot_malformed: true
+        wsus_default_update: true
   pre_tasks:
-    - name: Skip hosts not in the Phase 2 WSUS scenario matrix
+    - name: Skip hosts not in the Phase 2 scenario matrix
       ansible.builtin.meta: end_host
       when: inventory_hostname not in scenarios
 
@@ -188,21 +235,10 @@
         mssql_execute_patch: true
       when: inventory_hostname == 'h_wsus_exec_blocked'
 
-    - name: Request GDR servicing branch for plain-GDR title acceptance
+    - name: Clear category mapping for missing-categories host
       ansible.builtin.set_fact:
-        mssql_servicing_branch: GDR
-      when: inventory_hostname == 'h_wsus_gdr_ok'
-
-    - name: Force executable path with unauthorized pre-reboot attempt
-      ansible.builtin.set_fact:
-        mssql_patch_source: executable
-        mssql_execute_patch: true
-        mssql_pre_patch_reboot_mode: if_required
-        mssql_reboot_authorized: false
-        mssql_installer_filename: sqlserver2022-cu.exe
-        mssql_installer_sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-        mssql_installer_source_location: "C:\\mock\\artifactory\\mssql"
-      when: inventory_hostname == 'h_pre_reboot_unauth'
+        mssql_wsus_product_categories_by_major: {}
+      when: inventory_hostname == 'h_wsus_no_categories'
 
     - name: Write scenario
       ansible.builtin.copy:
@@ -210,13 +246,7 @@
         content: >-
           {{
             scenarios[inventory_hostname]
-            | combine({
-                'target_build': mssql_target_build,
-                'kb_id': mssql_kb_id,
-                'servicing_branch': mssql_servicing_branch,
-                'installer_sha256': mssql_installer_sha256 | default(''),
-                'free_disk_mb': 20480
-              })
+            | combine({'free_disk_mb': 20480})
             | to_nice_json
           }}
       delegate_to: localhost
@@ -229,36 +259,22 @@
         - "{{ playbook_dir }}/.state/{{ inventory_hostname }}.reboots"
         - "{{ playbook_dir }}/.state/{{ inventory_hostname }}.installed"
         - "{{ playbook_dir }}/.state/{{ inventory_hostname }}.pending_cleared"
+        - "{{ playbook_dir }}/.state/{{ inventory_hostname }}.wsus_search_count"
+        - "{{ playbook_dir }}/.state/{{ inventory_hostname }}.wsus_last_search_guid"
+        - "{{ playbook_dir }}/.state/{{ inventory_hostname }}.wsus_last_search_guids"
       delegate_to: localhost
 
   roles:
     - role: mssql_patch
 
   tasks:
-    - name: Load reboot count
-      ansible.builtin.slurp:
-        src: "{{ playbook_dir }}/.state/{{ inventory_hostname }}.reboots"
-      register: phase2_reboot_slurp
-      failed_when: false
-      delegate_to: localhost
-
-    - name: Derive reboot count
-      ansible.builtin.set_fact:
-        phase2_reboot_count: >-
-          {{
-            (phase2_reboot_slurp.content | b64decode | trim | int)
-            if (phase2_reboot_slurp.content is defined)
-            else 0
-          }}
-
-    - name: Assert plain CU title resolves when servicing branch is CU
+    - name: Assert single verified CU resolves as available
       ansible.builtin.assert:
         that:
-          - mssql_servicing_branch == 'CU'
           - mssql_wsus_resolve_status == 'available'
-          - (mssql_wsus_update_id | length) > 0
-          - "'Cumulative Update' in mssql_wsus_update_title"
-          - "'GDR' not in mssql_wsus_update_title"
+          - (mssql_wsus_selected_guids | length) == 1
+          - (mssql_wsus_accept_list | length) > 0
+          - "'5041321' in (mssql_wsus_selected_kbs | join(','))"
           - precheck_status in ['passed', 'warning']
           - not (patch_attempted | default(false) | bool)
           - mssql_host_result.reason_code == 'PRECHECK_READY'
@@ -266,254 +282,183 @@
         quiet: true
       when: inventory_hostname == 'h_wsus_valid'
 
-    - name: Assert Windows update with requested KB is rejected
+    - name: Assert multiple verified SQL updates are accepted
       ansible.builtin.assert:
         that:
-          - mssql_wsus_resolve_status == 'not_available'
+          - mssql_wsus_resolve_status == 'available'
+          - (mssql_wsus_selected_guids | length) == 2
+          - (mssql_wsus_selected_kbs | length) == 2
+          - (mssql_wsus_accept_list | length) == 4
+          - mssql_host_result.reason_code == 'PRECHECK_READY'
+        quiet: true
+      when: inventory_hostname == 'h_wsus_multi'
+
+    - name: Assert mixed SQL majors resolve both updates
+      ansible.builtin.assert:
+        that:
+          - mssql_wsus_resolve_status == 'available'
+          - (mssql_wsus_host_majors | length) == 2
+          - (mssql_wsus_selected_guids | length) == 2
+          - "'15' in (mssql_wsus_host_majors | map('string') | list)"
+          - "'16' in (mssql_wsus_host_majors | map('string') | list)"
+          - (mssql_instances_targeted | length) == 2
+        quiet: true
+      when: inventory_hostname == 'h_wsus_mixed'
+
+    - name: Assert OS update mixed into selection fails closed
+      ansible.builtin.assert:
+        that:
+          - mssql_wsus_resolve_status == 'failed'
           - precheck_status in ['blocked', 'failed']
           - not (patch_attempted | default(false) | bool)
         quiet: true
-      when: inventory_hostname == 'h_wsus_windows_kb'
+      when: inventory_hostname == 'h_wsus_os_exclude'
 
-    - name: Assert incorrect SQL major version is rejected
+    - name: Assert OS-only catalog yields none_applicable after category filter
       ansible.builtin.assert:
         that:
-          - mssql_wsus_resolve_status == 'not_available'
+          - mssql_wsus_resolve_status == 'none_applicable'
+          - mssql_host_result.result == 'none_applicable'
+          - mssql_host_result.reason_code == 'NO_APPLICABLE_SQL_UPDATES'
+        quiet: true
+      when: inventory_hostname == 'h_wsus_os_only'
+
+    - name: Assert wrong SQL major title is rejected
+      ansible.builtin.assert:
+        that:
+          - mssql_wsus_resolve_status == 'failed'
           - precheck_status in ['blocked', 'failed']
         quiet: true
       when: inventory_hostname == 'h_wsus_wrong_major'
 
-    - name: Assert incorrect servicing branch is rejected
+    - name: Assert title without CU/GDR branch signal is rejected
       ansible.builtin.assert:
         that:
-          - mssql_wsus_resolve_status == 'not_available'
-          - precheck_status in ['blocked', 'failed']
+          - mssql_wsus_resolve_status == 'failed'
         quiet: true
-      when: inventory_hostname == 'h_wsus_wrong_branch'
+      when: inventory_hostname == 'h_wsus_no_branch'
 
-    - name: Assert ambiguous module-selected update count blocks
+    - name: Assert CU+GDR title is ambiguous
       ansible.builtin.assert:
         that:
           - mssql_wsus_resolve_status == 'ambiguous'
-          - (mssql_wsus_module_update_count | int) > 1
           - precheck_status == 'blocked'
-          - not (patch_attempted | default(false) | bool)
-        quiet: true
-      when: inventory_hostname == 'h_wsus_ambiguous'
-
-    - name: Assert verified SQL plus unexpected module-selected update fails closed
-      ansible.builtin.assert:
-        that:
-          - mssql_wsus_resolve_status == 'ambiguous'
-          - (mssql_wsus_module_update_count | int) == 2
-          - precheck_status == 'blocked'
-          - not (patch_attempted | default(false) | bool)
-        quiet: true
-      when: inventory_hostname == 'h_wsus_extra_unexpected'
-
-    - name: Assert missing update metadata fails closed
-      ansible.builtin.assert:
-        that:
-          - mssql_wsus_resolve_status == 'failed'
-          - precheck_status == 'failed'
-        quiet: true
-      when: inventory_hostname == 'h_wsus_missing_meta'
-
-    - name: Assert malformed update metadata fails closed
-      ansible.builtin.assert:
-        that:
-          - mssql_wsus_resolve_status == 'failed'
-          - precheck_status == 'failed'
-        quiet: true
-      when: inventory_hostname == 'h_wsus_malformed_meta'
-
-    - name: Assert failed WSUS search fails closed
-      ansible.builtin.assert:
-        that:
-          - mssql_wsus_resolve_status == 'failed'
-          - precheck_status == 'failed'
-          - mssql_host_result.result in ['blocked', 'failed']
-        quiet: true
-      when: inventory_hostname == 'h_wsus_search_fail'
-
-    - name: Assert failed search with partial results is not empty success
-      ansible.builtin.assert:
-        that:
-          - mssql_wsus_resolve_status == 'failed'
-          - not (mssql_wsus_search_ok | default(false) | bool)
-          - mssql_wsus_resolve_status != 'available'
-          - mssql_wsus_resolve_status != 'not_available'
-          - mssql_wsus_resolve_status != 'already_compliant'
-          - precheck_status == 'failed'
-        quiet: true
-      when: inventory_hostname == 'h_wsus_search_partial'
-
-    - name: Assert zero updates is not already compliant
-      ansible.builtin.assert:
-        that:
-          - mssql_wsus_resolve_status == 'not_available'
-          - mssql_remediation_required | bool
-          - mssql_host_result.result != 'already_compliant'
-          - precheck_status in ['blocked', 'failed']
-        quiet: true
-      when: inventory_hostname == 'h_wsus_zero'
-
-    - name: Assert ambiguous CU+GDR servicing branch fails closed
-      ansible.builtin.assert:
-        that:
-          - mssql_wsus_resolve_status == 'failed'
-          - precheck_status == 'failed'
-          - not (patch_attempted | default(false) | bool)
-          - "'ambiguous' in (mssql_wsus_resolve_reason | default('') | lower)"
         quiet: true
       when: inventory_hostname == 'h_wsus_branch_ambiguous'
 
-    - name: Assert plain GDR title resolves when servicing branch is GDR
+    - name: Assert plain GDR title is accepted
       ansible.builtin.assert:
         that:
-          - mssql_servicing_branch == 'GDR'
           - mssql_wsus_resolve_status == 'available'
-          - "'GDR' in mssql_wsus_update_title"
-          - "'Cumulative Update' not in mssql_wsus_update_title"
-          - precheck_status in ['passed', 'warning']
-          - not (patch_attempted | default(false) | bool)
+          - (mssql_wsus_selected_guids | length) == 1
         quiet: true
       when: inventory_hostname == 'h_wsus_gdr_ok'
 
-    - name: Assert already-compliant SQL build without WSUS update
-      ansible.builtin.assert:
-        that:
-          - not (mssql_remediation_required | bool)
-          - mssql_wsus_resolve_status == 'already_compliant'
-          - mssql_host_result.result == 'already_compliant'
-          - not (patch_attempted | default(false) | bool)
-        quiet: true
-      when: inventory_hostname == 'h_wsus_compliant'
-
-    - name: Assert already-compliant build with unsuccessful SQL probe is not compliant
-      ansible.builtin.assert:
-        that:
-          - mssql_remediation_required | bool
-          - mssql_wsus_resolve_status != 'already_compliant'
-          - mssql_host_result.result != 'already_compliant'
-          - precheck_status in ['blocked', 'failed']
-          - not (patch_attempted | default(false) | bool)
-        quiet: true
-      when: inventory_hostname == 'h_wsus_compliant_probe_fail'
-
-    - name: Assert WSUS remediation blocked when execute_patch=true
-      ansible.builtin.assert:
-        that:
-          - mssql_execute_patch | bool
-          - mssql_wsus_resolve_status == 'available'
-          - precheck_status == 'blocked'
-          - not (mssql_remediation_eligible | default(false) | bool)
-          - not (patch_attempted | default(false) | bool)
-          - mssql_host_result.result == 'blocked'
-        quiet: true
-      when: inventory_hostname == 'h_wsus_exec_blocked'
-
-    - name: Assert unauthorized pre-reboot does not clear pending reboot
-      ansible.builtin.assert:
-        that:
-          - pending_reboot | default(false) | bool
-          - precheck_status == 'blocked'
-          - not (pre_reboot_performed | default(false) | bool)
-          - (phase2_reboot_count | int) == 0
-          - not (patch_attempted | default(false) | bool)
-        quiet: true
-      when: inventory_hostname == 'h_pre_reboot_unauth'
-
-- name: Phase 2 — invalid source fails closed at validation
-  hosts: h_invalid_source
-  gather_facts: false
-  environment:
-    PHASE0_STATE_DIR: "{{ playbook_dir }}/.state"
-    PHASE0_HOST: "{{ inventory_hostname }}"
-  vars:
-    mssql_patch_source: artifactory
-    mssql_execute_patch: false
-  tasks:
-    - name: Expect validation failure for unsupported source
-      block:
-        - name: Run role with invalid source
-          ansible.builtin.include_role:
-            name: mssql_patch
-      rescue:
-        - name: Record validation failure
-          ansible.builtin.set_fact:
-            phase2_invalid_source_failed: true
-
-    - name: Assert invalid source failed closed
-      ansible.builtin.assert:
-        that:
-          - phase2_invalid_source_failed | default(false) | bool
-        quiet: true
-
-- name: Phase 2 — malformed maintenance window fails closed
-  hosts: h_bad_window
-  gather_facts: false
-  environment:
-    PHASE0_STATE_DIR: "{{ playbook_dir }}/.state"
-    PHASE0_HOST: "{{ inventory_hostname }}"
-  vars:
-    mssql_patch_source: executable
-    mssql_execute_patch: false
-    mssql_maintenance_window_start: "soon"
-    mssql_maintenance_window_end: "later"
-  tasks:
-    - name: Expect validation failure for malformed window
-      block:
-        - name: Run role with malformed window
-          ansible.builtin.include_role:
-            name: mssql_patch
-      rescue:
-        - name: Record window validation failure
-          ansible.builtin.set_fact:
-            phase2_bad_window_failed: true
-
-    - name: Assert malformed window failed closed
-      ansible.builtin.assert:
-        that:
-          - phase2_bad_window_failed | default(false) | bool
-        quiet: true
-
-- name: Phase 2 — missing product-category mapping fails closed
-  hosts: h_wsus_no_categories
-  gather_facts: false
-  environment:
-    PHASE0_STATE_DIR: "{{ playbook_dir }}/.state"
-    PHASE0_HOST: "{{ inventory_hostname }}"
-  vars:
-    mssql_patch_source: wsus
-    mssql_execute_patch: false
-    mssql_installer_filename: ""
-    mssql_installer_sha256: ""
-    mssql_installer_source_location: ""
-    mssql_wsus_product_categories_by_major: {}
-  pre_tasks:
-    - name: Write needing-patch scenario
-      ansible.builtin.copy:
-        dest: "{{ playbook_dir }}/.state/{{ inventory_hostname }}.scenario"
-        content: |
-          {
-            "build_before": "16.0.4125.3",
-            "build_after": "16.0.4135.4",
-            "pending_reboot": false,
-            "target_build": "16.0.4135.4",
-            "kb_id": "KB5041321",
-            "servicing_branch": "CU",
-            "free_disk_mb": 20480,
-            "wsus_updates": []
-          }
-      delegate_to: localhost
-  roles:
-    - role: mssql_patch
-  tasks:
-    - name: Assert missing product mapping fails closed
+    - name: Assert malformed metadata fails closed
       ansible.builtin.assert:
         that:
           - mssql_wsus_resolve_status == 'failed'
-          - precheck_status == 'failed'
-          - mssql_host_result.result != 'already_compliant'
         quiet: true
+      when: inventory_hostname in ['h_wsus_malformed', 'h_wsus_missing_meta']
+
+    - name: Assert search failure is not none_applicable
+      ansible.builtin.assert:
+        that:
+          - mssql_wsus_resolve_status == 'failed'
+          - mssql_host_result.result != 'none_applicable'
+        quiet: true
+      when: inventory_hostname in ['h_wsus_search_fail', 'h_wsus_search_partial']
+
+    - name: Assert successful empty search is none_applicable
+      ansible.builtin.assert:
+        that:
+          - mssql_wsus_resolve_status == 'none_applicable'
+          - mssql_host_result.result == 'none_applicable'
+          - not (mssql_remediation_required | default(false) | bool)
+        quiet: true
+      when: inventory_hostname == 'h_wsus_zero'
+
+    - name: Assert missing verified categories fails closed
+      ansible.builtin.assert:
+        that:
+          - mssql_wsus_resolve_status == 'failed'
+          - "'Missing verified WSUS product-category' in (mssql_wsus_resolve_reason | default(''))
+             or 'No verified WSUS product categories' in (mssql_wsus_resolve_reason | default(''))"
+        quiet: true
+      when: inventory_hostname == 'h_wsus_no_categories'
+
+    - name: Assert kill-switch blocks execute when remediation required
+      ansible.builtin.assert:
+        that:
+          - mssql_wsus_resolve_status == 'available'
+          - not (mssql_remediation_eligible | default(false) | bool)
+          - precheck_status == 'blocked'
+          - not (patch_attempted | default(false) | bool)
+        quiet: true
+      when: inventory_hostname == 'h_wsus_exec_blocked'
+
+    - name: Assert AG/FCI topology blocks remediation
+      ansible.builtin.assert:
+        that:
+          - mssql_topology_blocked | bool
+          - precheck_status in ['blocked', 'failed']
+          - not (mssql_remediation_eligible | default(false) | bool)
+        quiet: true
+      when: inventory_hostname == 'h_topology_clustered'
+
+    - name: Assert failed required probe blocks remediation
+      ansible.builtin.assert:
+        that:
+          - (mssql_instances_blocked | length) > 0
+          - precheck_status in ['blocked', 'failed']
+        quiet: true
+      when: inventory_hostname == 'h_topology_probe_fail'
+
+    - name: Assert unknown version blocks remediation
+      ansible.builtin.assert:
+        that:
+          - (mssql_instances_blocked | length) > 0
+          - precheck_status in ['blocked', 'failed']
+        quiet: true
+      when: inventory_hostname == 'h_topology_unknown_version'
+
+    - name: Assert pending reboot blocks when updates are available
+      ansible.builtin.assert:
+        that:
+          - pending_reboot | bool
+          - mssql_wsus_resolve_status == 'available'
+          - not (mssql_remediation_eligible | default(false) | bool)
+        quiet: true
+      when: inventory_hostname == 'h_pending_reboot'
+
+    - name: Assert malformed pending reboot fails closed
+      ansible.builtin.assert:
+        that:
+          - not (mssql_pending_reboot_known | default(false) | bool)
+          - precheck_status in ['blocked', 'failed']
+        quiet: true
+      when: inventory_hostname == 'h_pending_malformed'
+
+- name: Phase 2 — invalid maintenance window shape fails at validate
+  hosts: h_bad_window
+  gather_facts: false
+  vars:
+    mssql_execute_patch: false
+    mssql_maintenance_window_start: "not-a-timestamp"
+    mssql_maintenance_window_end: "2099-12-31T23:59:59Z"
+  tasks:
+    - name: Attempt role with invalid window
+      block:
+        - name: Include role
+          ansible.builtin.include_role:
+            name: mssql_patch
+        - name: Fail if invalid window accepted
+          ansible.builtin.fail:
+            msg: Invalid maintenance window was accepted
+      rescue:
+        - name: Assert window validation rejected launch
+          ansible.builtin.assert:
+            that:
+              - "'maintenance_window' in (ansible_failed_result | string | lower)
+                 or 'timestamp' in (ansible_failed_result | string | lower)"
+            quiet: true

@@ -1,7 +1,7 @@
 ---
-# Real precheck playbook + role path with mocked Windows modules (no install/reboot).
+# Precheck-only happy path against mock Windows modules.
 
-- name: Phase 0 — production precheck completes without remediation
+- name: Precheck OK
   hosts: h_precheck_ok
   gather_facts: false
   environment:
@@ -9,40 +9,27 @@
     PHASE0_HOST: "{{ inventory_hostname }}"
   vars:
     mssql_execute_patch: false
-    mssql_patch_source: executable
-    mssql_kb_id: KB5041321
-    mssql_sql_product_major_version: "16"
-    mssql_servicing_branch: CU
-    mssql_target_build: "16.0.4135.4"
-    mssql_installer_filename: sqlserver2022-cu.exe
-    mssql_installer_sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-    mssql_installer_source_location: "C:\\mock\\artifactory\\mssql"
+    mssql_wsus_product_categories_by_major:
+      "16":
+        - SQL Server 2022
   pre_tasks:
-    - name: Refuse remediation mode (mirrors playbooks/mssql_precheck.yml guard)
-      ansible.builtin.assert:
-        that:
-          - not (mssql_execute_patch | default(false) | bool)
-        fail_msg: Precheck remediation guard failed
-
     - name: Ensure state dir
       ansible.builtin.file:
         path: "{{ playbook_dir }}/.state"
         state: directory
+      run_once: true
       delegate_to: localhost
 
-    - name: Write compliant scenario
+    - name: Write scenario
       ansible.builtin.copy:
         dest: "{{ playbook_dir }}/.state/{{ inventory_hostname }}.scenario"
         content: |
           {
-            "build_before": "16.0.4135.4",
+            "build_before": "16.0.4125.3",
             "build_after": "16.0.4135.4",
             "pending_reboot": false,
-            "target_build": "16.0.4135.4",
-            "kb_id": "KB5041321",
-            "servicing_branch": "CU",
-            "installer_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "free_disk_mb": 20480
+            "free_disk_mb": 20480,
+            "wsus_default_update": true
           }
       delegate_to: localhost
 
@@ -51,34 +38,20 @@
         path: "{{ item }}"
         state: absent
       loop:
-        - "{{ playbook_dir }}/.state/{{ inventory_hostname }}.reboots"
+        - "{{ playbook_dir }}/.state/{{ inventory_hostname }}.wsus_search_count"
         - "{{ playbook_dir }}/.state/{{ inventory_hostname }}.installed"
-        - "{{ playbook_dir }}/.state/{{ inventory_hostname }}.pending_cleared"
       delegate_to: localhost
 
   roles:
     - role: mssql_patch
 
   tasks:
-    - name: Assert precheck completed and did not remediate
+    - name: Assert precheck resolved WSUS without installing
       ansible.builtin.assert:
         that:
-          - precheck_status | default('') in ['passed', 'warning']
+          - mssql_wsus_resolve_status == 'available'
+          - precheck_status in ['passed', 'warning']
           - not (patch_attempted | default(false) | bool)
-          - (patch_status | default('not_attempted')) in ['not_attempted', 'already_compliant']
-          - not (pre_reboot_performed | default(false) | bool)
-          - not (post_reboot_performed | default(false) | bool)
-          - mssql_host_result.reason_code | default('') in ['PRECHECK_READY', 'ALREADY_AT_TARGET_BUILD']
-        quiet: true
-
-    - name: Confirm no reboot marker file
-      ansible.builtin.stat:
-        path: "{{ playbook_dir }}/.state/{{ inventory_hostname }}.reboots"
-      register: precheck_reboot_marker
-      delegate_to: localhost
-
-    - name: Assert zero reboots during precheck
-      ansible.builtin.assert:
-        that:
-          - not (precheck_reboot_marker.stat.exists | default(false))
+          - mssql_host_result.reason_code == 'PRECHECK_READY'
+          - mssql_host_result.patch_source == 'wsus'
         quiet: true

@@ -1,33 +1,22 @@
 ---
-# Configurable knobs for MSSQL patching. Runtime facts are set in tasks.
+# WSUS-only MSSQL patching. Runtime facts are set in tasks.
 
 mssql_execute_patch: false
 
-# Required patch source. No default fallback — missing/unsupported values fail closed.
-# Supported: wsus | executable
-mssql_patch_source: ""
+# Production WSUS installation kill-switch. Keep false until:
+#   1) client ServiceNow/AAP change-validation workflow sets mssql_change_validated
+#   2) mssql_wsus_product_categories_by_major is populated with DEV-verified metadata
+#   3) offline regression + controlled DEV review complete
+mssql_wsus_remediation_enabled: false
 
-# Runtime patch metadata (AAP survey / extra vars); validated in tasks/validate.yml.
-mssql_kb_id: ""
-mssql_sql_product_major_version: ""
-mssql_servicing_branch: ""
-mssql_target_build: ""
-mssql_installer_filename: ""
-mssql_installer_sha256: ""
 change_ticket_id: ""
-
-# Executable-source only. Ignored (and must stay empty) when mssql_patch_source=wsus.
-mssql_installer_source_location: ""
-mssql_installer_pre_staged: false
-mssql_require_installer_checksum: true
-mssql_staging_dir: 'C:\ProgramData\AAP\mssql_patch\staging'
-mssql_evidence_dir: 'C:\ProgramData\AAP\mssql_patch\evidence'
 
 # Verified WSUS product categories keyed by SQL ProductMajorVersion string.
 # Empty until DEV discovery supplies real category strings. No generic fallback.
 # Example once verified: {"16": ["SQL Server 2022"]}
 mssql_wsus_product_categories_by_major: {}
-# Marketing year used in update titles for the requested ProductMajorVersion.
+
+# Marketing year used in update titles for SQL ProductMajorVersion.
 mssql_wsus_sql_major_year_map:
   "13": "2016"
   "14": "2017"
@@ -35,30 +24,17 @@ mssql_wsus_sql_major_year_map:
   "16": "2022"
   "17": "2025"
 
-# Production WSUS installation kill-switch. Keep false until:
-#   1) client ServiceNow/AAP change-validation workflow sets mssql_change_validated
-#   2) mssql_wsus_product_categories_by_major is populated with DEV-verified metadata
-#   3) Phase 3 offline + controlled DEV review complete
-# Offline Phase 3 tests may enable this explicitly; never enable in production by default.
-mssql_wsus_remediation_enabled: false
-
-# Verified change authorization contract (set by client ServiceNow/AAP workflow only).
-# Do not treat an operator survey boolean as verified approval by itself.
-# See roles/mssql_patch/docs/WSUS_PHASE3.md for the integration contract.
+# Verified change authorization (common ServiceNow/AAP workflow only).
 mssql_change_validated: false
 mssql_change_validation_source: ""
 # Non-empty list of inventory hostnames from verified ServiceNow affected CIs.
-# Empty or malformed lists fail closed when WSUS remediation is enabled.
 mssql_change_authorized_hosts: []
 
-# Minimum remaining maintenance window required after final WSUS re-resolve
-# and before installation (UTC). Default 60 minutes.
+# Minimum remaining maintenance window after final WSUS re-resolve (UTC minutes).
 mssql_wsus_min_window_remaining_minutes: 60
 
-# Targeting: reference playbooks keep hosts: mssql_hosts.
+# Targeting: playbooks use hosts: mssql_hosts against a dedicated MSSQL inventory.
 # Require an explicit AAP Limit that is never all / * / mssql_hosts.
-# Run only against a dedicated inventory whose membership is approved MSSQL hosts.
-# See roles/mssql_patch/docs/WSUS_PHASE3.md (inventory boundary).
 patch_require_explicit_limit: true
 patch_unsafe_targets:
   - all
@@ -67,8 +43,7 @@ patch_unsafe_targets:
 patching_exception_enabled: false
 patching_exception_reference: ""
 
-# Supply patch_serial as Job Template / runtime extra vars. Play-level serial is resolved
-# before per-host execution, so host_vars/group_vars values are not applied to it.
+# Supply patch_serial as Job Template / runtime extra vars.
 patch_serial: 1
 patch_location: ""
 patch_window: ""
@@ -76,26 +51,19 @@ patch_wave: ""
 
 mssql_report_schema_version: 1
 mssql_report_write_files: true
-# Controller-side report output. /tmp inside an AAP execution environment is ephemeral and is
-# discarded when the job ends. Point this at approved persistent storage, or have a later step
-# email the files, attach them to ServiceNow, or publish analytics CSVs for Power BI ingestion
-# before the job exits.
 mssql_report_dir: /tmp/mssql_patch_reports
+mssql_evidence_dir: 'C:\ProgramData\AAP\mssql_patch\evidence'
 
-# Seconds to wait for WinRM to recover after each remediation phase before marking the host UNREACHABLE.
 mssql_connectivity_recheck_timeout: 120
-
 mssql_precheck_min_free_disk_mb: 5120
 mssql_precheck_soft_free_disk_mb: 10240
 mssql_require_sql_agent: false
-
 mssql_sqlcmd_path: sqlcmd
+mssql_definition_verify_databases: true
 
-# Pre-patch reboot defaults to never so this role does not clear a pending reboot
-# that belongs to another patch cycle. Pending reboot blocks MSSQL remediation.
+# Pre-patch reboot never — OS patching owns pending-reboot clearance.
 mssql_pre_patch_reboot_mode: never
 mssql_post_patch_reboot_mode: if_required
-# Post-patch reboot also requires mssql_reboot_authorized and an active window.
 mssql_reboot_authorized: false
 mssql_maintenance_window_start: ""
 mssql_maintenance_window_end: ""

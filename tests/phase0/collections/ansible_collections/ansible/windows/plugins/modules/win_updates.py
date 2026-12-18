@@ -108,17 +108,21 @@ def collect_updates(hostname, scen, module, search_count):
     if raw_updates is None:
         raw_updates = default_raw_updates(scen)
 
-    # After the first successful search, optionally swap GUID to simulate
+    # After the first successful search, optionally swap GUID(s) to simulate
     # catalog drift on the immediate pre-install re-resolve.
+    prior_guids = read_json(hostname, 'wsus_last_search_guids', default=None)
     prior_guid = read_json(hostname, 'wsus_last_search_guid', default=None)
-    if scen.get('wsus_reresolve_change_guid') and prior_guid:
+    if scen.get('wsus_reresolve_change_guid') and (prior_guids or prior_guid):
         alt = []
-        for item in raw_updates:
+        for idx, item in enumerate(raw_updates):
             cloned = dict(item)
-            cloned['id'] = scen.get(
-                'wsus_reresolve_guid',
-                'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
-            )
+            if scen.get('wsus_reresolve_guids') and idx < len(scen.get('wsus_reresolve_guids')):
+                cloned['id'] = scen.get('wsus_reresolve_guids')[idx]
+            else:
+                cloned['id'] = scen.get(
+                    'wsus_reresolve_guid',
+                    'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+                )
             alt.append(cloned)
         raw_updates = alt
 
@@ -183,8 +187,10 @@ def run_module():
                 fail_kwargs['found_update_count'] = len(updates)
             module.fail_json(**fail_kwargs)
 
-        if len(updates) == 1:
-            write_json(hostname, 'wsus_last_search_guid', list(updates.keys())[0])
+        if updates:
+            guids = sorted(updates.keys())
+            write_json(hostname, 'wsus_last_search_guids', guids)
+            write_json(hostname, 'wsus_last_search_guid', guids[0])
 
         module.exit_json(
             changed=False,

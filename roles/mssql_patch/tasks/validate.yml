@@ -1,5 +1,5 @@
 ---
-# Limit safety, inventory exception, validate runtime patch inputs, build mssql_patch_definition
+# Limit safety, inventory exception, window shape, WSUS-only runtime contract.
 
 - name: Validate mssql_change_authorized_hosts shape when supplied
   ansible.builtin.assert:
@@ -30,6 +30,9 @@
     patch_status: not_attempted
     patch_attempted: false
     mssql_remediation_eligible: false
+    mssql_definition_instance_scope: all_instances
+    mssql_definition_instance_names: []
+    mssql_definition_verify_databases: "{{ mssql_definition_verify_databases | default(true) | bool }}"
   changed_when: false
 
 - name: Normalize AAP Limit
@@ -50,91 +53,11 @@
   when: patch_require_explicit_limit | default(true) | bool
   run_once: true
 
-- name: Normalize runtime patch inputs
+- name: Normalize maintenance window inputs
   ansible.builtin.set_fact:
-    mssql_input_patch_source: "{{ mssql_patch_source | default('') | string | trim | lower }}"
-    mssql_input_kb_id: "{{ mssql_kb_id | default('') | string | trim | upper }}"
-    mssql_input_sql_product_major_version: "{{ mssql_sql_product_major_version | default('') | string | trim }}"
-    mssql_input_servicing_branch: "{{ mssql_servicing_branch | default('') | string | trim | upper }}"
-    mssql_input_target_build: "{{ mssql_target_build | default('') | string | trim }}"
-    mssql_input_installer_filename: "{{ mssql_installer_filename | default('') | string | trim }}"
-    mssql_input_installer_sha256: "{{ mssql_installer_sha256 | default('') | string | trim | lower }}"
     mssql_input_window_start: "{{ mssql_maintenance_window_start | default('') | string | trim }}"
     mssql_input_window_end: "{{ mssql_maintenance_window_end | default('') | string | trim }}"
   changed_when: false
-
-- name: Validate mssql_patch_source
-  ansible.builtin.assert:
-    that:
-      - mssql_input_patch_source in ['wsus', 'executable']
-    fail_msg: >-
-      mssql_patch_source is required and must be exactly 'wsus' or 'executable'
-      (got '{{ mssql_patch_source | default('') }}'). There is no automatic fallback.
-
-- name: Reject installer metadata when patch source is wsus
-  ansible.builtin.assert:
-    that:
-      - (mssql_input_installer_filename | length) == 0
-      - (mssql_input_installer_sha256 | length) == 0
-      - (mssql_installer_source_location | default('') | string | trim | length) == 0
-      - not (mssql_installer_pre_staged | default(false) | bool)
-    fail_msg: >-
-      mssql_patch_source=wsus cannot be combined with executable installer metadata
-      (filename, sha256, source location, or pre_staged). Remove installer inputs.
-  when: mssql_input_patch_source == 'wsus'
-
-- name: Validate mssql_kb_id
-  ansible.builtin.assert:
-    that:
-      - mssql_input_kb_id is match('^KB[0-9]{6,8}$')
-    fail_msg: >-
-      mssql_kb_id must be a Microsoft KB identifier such as KB1234567
-      (got '{{ mssql_kb_id | default('') }}').
-
-- name: Validate mssql_sql_product_major_version
-  ansible.builtin.assert:
-    that:
-      - mssql_input_sql_product_major_version is match('^[0-9]{2}$')
-      - (mssql_input_sql_product_major_version | int) >= 10
-    fail_msg: >-
-      mssql_sql_product_major_version must be SERVERPROPERTY('ProductMajorVersion')
-      as an integer (13=2016, 14=2017, 15=2019, 16=2022, 17=2025), not a marketing year
-      (got '{{ mssql_sql_product_major_version | default('') }}').
-
-- name: Validate mssql_servicing_branch
-  ansible.builtin.assert:
-    that:
-      - mssql_input_servicing_branch in ['CU', 'GDR']
-    fail_msg: >-
-      mssql_servicing_branch must be CU or GDR
-      (got '{{ mssql_servicing_branch | default('') }}').
-
-- name: Validate mssql_target_build
-  ansible.builtin.assert:
-    that:
-      - mssql_input_target_build is match('^[0-9]{1,4}(\.[0-9]{1,6}){2,3}$')
-      - (mssql_input_target_build.split('.') | first | int) == (mssql_input_sql_product_major_version | int)
-    fail_msg: >-
-      mssql_target_build must be a dotted numeric SQL Server build (e.g. 16.0.4135.4)
-      whose major component matches mssql_sql_product_major_version
-      (got '{{ mssql_target_build | default('') }}').
-
-- name: Validate mssql_installer_filename
-  ansible.builtin.assert:
-    that:
-      - mssql_input_installer_filename is match('^[A-Za-z0-9][A-Za-z0-9._-]*\.[Ee][Xx][Ee]$')
-      - "'..' not in mssql_input_installer_filename"
-    fail_msg: >-
-      mssql_installer_filename must be a bare .exe filename with no path, drive letter,
-      slash, backslash, or '..' (got '{{ mssql_installer_filename | default('') }}').
-  when: mssql_input_patch_source == 'executable'
-
-- name: Validate mssql_installer_sha256
-  ansible.builtin.assert:
-    that:
-      - mssql_input_installer_sha256 is match('^[0-9a-f]{64}$')
-    fail_msg: mssql_installer_sha256 must be exactly 64 hexadecimal characters.
-  when: mssql_input_patch_source == 'executable'
 
 - name: Validate maintenance window timestamps when supplied
   ansible.builtin.assert:
@@ -155,51 +78,8 @@
       (start='{{ mssql_maintenance_window_start | default('') }}',
       end='{{ mssql_maintenance_window_end | default('') }}').
 
-- name: Build normalized patch definition from runtime inputs
+- name: Record window timestamp validity
   ansible.builtin.set_fact:
-    mssql_patch_definition:
-      patch_source: "{{ mssql_input_patch_source }}"
-      kb_id: "{{ mssql_input_kb_id }}"
-      sql_product_major_version: "{{ mssql_input_sql_product_major_version | int }}"
-      platform: windows
-      servicing_branch: "{{ mssql_input_servicing_branch }}"
-      target_build: "{{ mssql_input_target_build }}"
-      installer:
-        filename: "{{ mssql_input_installer_filename if (mssql_input_patch_source == 'executable') else '' }}"
-        checksum:
-          algorithm: sha256
-          value: "{{ mssql_input_installer_sha256 if (mssql_input_patch_source == 'executable') else '' }}"
-        instance_scope: all_instances
-        instance_names: []
-        extra_arguments: []
-        success_return_codes:
-          - 0
-        reboot_return_codes:
-          - 3010
-      current_build_requirements:
-        allowed_source_builds: []
-      validation_rules:
-        verify_databases: true
-  changed_when: false
-
-- name: Normalize definition facts
-  ansible.builtin.set_fact:
-    mssql_patch_source: "{{ mssql_patch_definition.patch_source }}"
-    kb_id: "{{ mssql_patch_definition.kb_id }}"
-    mssql_definition_sql_product_major_version: "{{ mssql_patch_definition.sql_product_major_version | int }}"
-    mssql_definition_servicing_branch: "{{ mssql_patch_definition.servicing_branch }}"
-    mssql_definition_target_build: "{{ mssql_patch_definition.target_build }}"
-    mssql_definition_platform: "{{ mssql_patch_definition.platform }}"
-    mssql_definition_installer_filename: "{{ mssql_patch_definition.installer.filename }}"
-    mssql_definition_checksum_algorithm: "{{ mssql_patch_definition.installer.checksum.algorithm }}"
-    mssql_definition_checksum_value: "{{ mssql_patch_definition.installer.checksum.value }}"
-    mssql_definition_success_rcs: "{{ mssql_patch_definition.installer.success_return_codes }}"
-    mssql_definition_reboot_rcs: "{{ mssql_patch_definition.installer.reboot_return_codes }}"
-    mssql_definition_instance_scope: "{{ mssql_patch_definition.installer.instance_scope }}"
-    mssql_definition_instance_names: "{{ mssql_patch_definition.installer.instance_names }}"
-    mssql_definition_extra_arguments: "{{ mssql_patch_definition.installer.extra_arguments }}"
-    mssql_definition_allowed_source_builds: "{{ mssql_patch_definition.current_build_requirements.allowed_source_builds }}"
-    mssql_definition_verify_databases: "{{ mssql_patch_definition.validation_rules.verify_databases | bool }}"
     mssql_window_timestamps_valid: >-
       {{
         (
@@ -214,25 +94,10 @@
       }}
   changed_when: false
 
-- name: Assert locked definition values were not overridden at launch
+- name: Require verified WSUS product-category mapping object
   ansible.builtin.assert:
     that:
-      - mssql_patch_source == mssql_input_patch_source
-      - kb_id == mssql_input_kb_id
-      - (mssql_definition_sql_product_major_version | int) == (mssql_input_sql_product_major_version | int)
-      - mssql_definition_servicing_branch == mssql_input_servicing_branch
-      - mssql_definition_target_build == mssql_input_target_build
-      - mssql_definition_installer_filename == mssql_input_installer_filename
-      - mssql_definition_checksum_value == mssql_input_installer_sha256
-      - mssql_definition_platform == 'windows'
-      - mssql_definition_checksum_algorithm == 'sha256'
-      - (mssql_definition_success_rcs | map('int') | list) == [0]
-      - (mssql_definition_reboot_rcs | map('int') | list) == [3010]
-      - mssql_definition_instance_scope == 'all_instances'
-      - (mssql_definition_instance_names | length) == 0
-      - (mssql_definition_extra_arguments | length) == 0
-      - (mssql_definition_allowed_source_builds | length) == 0
-      - mssql_definition_verify_databases | bool
+      - mssql_wsus_product_categories_by_major is mapping
     fail_msg: >-
-      Locked MSSQL patch definition values differ from code-owned values.
-      Do not pass mssql_patch_definition or mssql_definition_* as extra vars.
+      mssql_wsus_product_categories_by_major must be a mapping of SQL major version
+      strings to verified WSUS product category lists.

@@ -342,7 +342,6 @@
             'applicability': {
               'status': mssql_applicability_status,
               'reason': mssql_applicability_reason,
-              'target_build': mssql_definition_target_build,
               'pre_build': item.version.product_version | default('')
             }
           })
@@ -351,130 +350,31 @@
   vars:
     mssql_probe_ok: "{{ item.probe_ok | default(false) | bool }}"
     mssql_probe_major: "{{ item.version.major_version | default(0) | int }}"
-    mssql_registry_major: >-
-      {{
-        (item.registry_version | default('') | string | regex_search('^[0-9]+') | default('0', true) | int)
-      }}
-    mssql_failed_probe_out_of_scope: >-
-      {{
-        (not mssql_probe_ok)
-        and ((mssql_registry_major | int) > 0)
-        and ((mssql_registry_major | int) != (mssql_definition_sql_product_major_version | int))
-      }}
     mssql_applicability_status: >-
       {{
-        'out_of_scope'
-        if (mssql_failed_probe_out_of_scope | bool)
+        'blocked'
+        if (not mssql_probe_ok)
         else (
           'blocked'
-          if (not mssql_probe_ok)
+          if ((mssql_probe_major | int) <= 0)
           else (
             'blocked'
-            if ((mssql_probe_major | int) <= 0)
-            else (
-              'out_of_scope'
-              if ((mssql_probe_major | int) != (mssql_definition_sql_product_major_version | int))
-              else (
-                'blocked'
-                if (mssql_topology_blocked | default(false) | bool)
-                else (
-                  'blocked'
-                  if ((item.version.servicing_branch_inferred | default('unknown')) == 'unknown')
-                  else (
-                    'blocked'
-                    if (
-                      (item.version.servicing_branch_inferred | upper)
-                      != (mssql_definition_servicing_branch | upper)
-                    )
-                    else (
-                      'already_compliant'
-                      if (
-                        (item.version.product_version | string)
-                        is version(mssql_definition_target_build, '==')
-                      )
-                      else (
-                        'blocked'
-                        if (
-                          (item.version.product_version | string)
-                          is version(mssql_definition_target_build, '>')
-                        )
-                        else (
-                          'not_applicable'
-                          if (
-                            (mssql_definition_allowed_source_builds | default([]) | length > 0)
-                            and (
-                              item.version.product_version
-                              not in (mssql_definition_allowed_source_builds | default([]))
-                            )
-                          )
-                          else 'applicable'
-                        )
-                      )
-                    )
-                  )
-                )
-              )
-            )
+            if (mssql_topology_blocked | default(false) | bool)
+            else 'applicable'
           )
         )
       }}
     mssql_applicability_reason: >-
       {{
-        (
-          'sql_product_major_version differs from patch definition — out of scope for this KB'
-          ~ ' (probe failed; registry major=' ~ (mssql_registry_major | string) ~ ')'
-        )
-        if (mssql_failed_probe_out_of_scope | bool)
+        item.probe_error | default('SERVERPROPERTY probe failed — eligibility cannot be established')
+        if (not mssql_probe_ok)
         else (
-          item.probe_error | default('SERVERPROPERTY probe failed — eligibility cannot be established')
-          if (not mssql_probe_ok)
+          'SQL product major version unknown — fail closed'
+          if ((mssql_probe_major | int) <= 0)
           else (
-            'SQL product major version unknown — fail closed'
-            if ((mssql_probe_major | int) <= 0)
-            else (
-              'sql_product_major_version differs from patch definition — out of scope for this KB'
-              if ((mssql_probe_major | int) != (mssql_definition_sql_product_major_version | int))
-              else (
-                'AG/FCI/cluster service detected — remediation blocked (no failover sequencing)'
-                if (mssql_topology_blocked | default(false) | bool)
-                else (
-                  'servicing_branch_inferred is unknown — fail closed'
-                  if ((item.version.servicing_branch_inferred | default('unknown')) == 'unknown')
-                  else (
-                    'servicing_branch mismatch (CU/GDR safety)'
-                    if (
-                      (item.version.servicing_branch_inferred | upper)
-                      != (mssql_definition_servicing_branch | upper)
-                    )
-                    else (
-                      'already at target_build'
-                      if (
-                        (item.version.product_version | string)
-                        is version(mssql_definition_target_build, '==')
-                      )
-                      else (
-                        'installed build is newer than requested target'
-                        if (
-                          (item.version.product_version | string)
-                          is version(mssql_definition_target_build, '>')
-                        )
-                        else (
-                          'current build not in allowed_source_builds'
-                          if (
-                            (mssql_definition_allowed_source_builds | default([]) | length > 0)
-                            and (
-                              item.version.product_version
-                              not in (mssql_definition_allowed_source_builds | default([]))
-                            )
-                          )
-                          else 'build is applicable for requested KB'
-                        )
-                      )
-                    )
-                  )
-                )
-              )
-            )
+            'AG/FCI/cluster service detected — remediation blocked (no failover sequencing)'
+            if (mssql_topology_blocked | default(false) | bool)
+            else 'instance discovered; WSUS decides whether SQL updates apply'
           )
         )
       }}
@@ -492,106 +392,18 @@
   tags:
     - discovery
 
-- name: Normalize instance_scope from definition
+- name: Target all discovered instances (mixed majors supported)
   ansible.builtin.set_fact:
-    mssql_definition_instance_scope: "{{ mssql_definition_instance_scope | default('all_instances') | trim | lower }}"
-    mssql_definition_instance_names: "{{ mssql_definition_instance_names | default([]) }}"
     mssql_instance_scope_blocked: false
     mssql_instance_scope_block_reason: ""
-  changed_when: false
-  tags:
-    - discovery
-
-- name: Build major-version in-scope instance list
-  ansible.builtin.set_fact:
-    mssql_instances_in_scope: >-
-      {{
-        mssql_instances | default([])
-        | rejectattr('applicability.status', 'equalto', 'out_of_scope')
-        | list
-      }}
-  changed_when: false
-  tags:
-    - discovery
-
-- name: Block unsupported instance_scope values
-  ansible.builtin.set_fact:
-    mssql_instance_scope_blocked: true
-    mssql_instance_scope_block_reason: >-
-      Unsupported installer.instance_scope='{{ mssql_definition_instance_scope }}'.
-      Allowed: all_instances, named.
-    mssql_instances_targeted: []
-  when: mssql_definition_instance_scope not in ['all_instances', 'named']
-  changed_when: false
-  tags:
-    - discovery
-
-- name: Target all in-scope instances for all_instances scope
-  ansible.builtin.set_fact:
-    mssql_instances_targeted: "{{ mssql_instances_in_scope | default([]) }}"
-  when:
-    - not (mssql_instance_scope_blocked | default(false) | bool)
-    - mssql_definition_instance_scope == 'all_instances'
-  changed_when: false
-  tags:
-    - discovery
-
-- name: Block named scope without exactly one instance name
-  ansible.builtin.set_fact:
-    mssql_instance_scope_blocked: true
-    mssql_instance_scope_block_reason: >-
-      installer.instance_scope=named requires installer.instance_names with
-      exactly one instance name.
-    mssql_instances_targeted: []
-  when:
-    - not (mssql_instance_scope_blocked | default(false) | bool)
-    - mssql_definition_instance_scope == 'named'
-    - (mssql_definition_instance_names | default([]) | length) != 1
-  changed_when: false
-  tags:
-    - discovery
-
-- name: Resolve single named target instance
-  ansible.builtin.set_fact:
-    mssql_instances_targeted: >-
-      {{
-        mssql_instances_in_scope | default([])
-        | selectattr('instance_name', 'equalto', (mssql_definition_instance_names | first))
-        | list
-      }}
-  when:
-    - not (mssql_instance_scope_blocked | default(false) | bool)
-    - mssql_definition_instance_scope == 'named'
-    - (mssql_definition_instance_names | default([]) | length) == 1
-  changed_when: false
-  tags:
-    - discovery
-
-- name: Block named scope when instance not found in-scope
-  ansible.builtin.set_fact:
-    mssql_instance_scope_blocked: true
-    mssql_instance_scope_block_reason: >-
-      Named instance '{{ mssql_definition_instance_names | first | default('') }}'
-      was not found among in-scope SQL instances for this major version.
-  when:
-    - not (mssql_instance_scope_blocked | bool)
-    - mssql_definition_instance_scope == 'named'
-    - (mssql_definition_instance_names | default([]) | length) == 1
-    - (mssql_instances_targeted | default([]) | length) == 0
-  changed_when: false
-  tags:
-    - discovery
-
-- name: Build instance summary lists from targeted set
-  ansible.builtin.set_fact:
+    mssql_instances_in_scope: "{{ mssql_instances | default([]) }}"
+    mssql_instances_targeted: "{{ mssql_instances | default([]) }}"
     mssql_instances_needing_patch: >-
-      {{ mssql_instances_targeted | default([]) | selectattr('applicability.status', 'equalto', 'applicable') | list }}
-    mssql_instances_already_compliant: >-
-      {{ mssql_instances_targeted | default([]) | selectattr('applicability.status', 'equalto', 'already_compliant') | list }}
+      {{ mssql_instances | default([]) | selectattr('applicability.status', 'equalto', 'applicable') | list }}
     mssql_instances_blocked: >-
-      {{ mssql_instances_targeted | default([]) | selectattr('applicability.status', 'equalto', 'blocked') | list }}
-    mssql_instances_not_applicable: >-
-      {{ mssql_instances_targeted | default([]) | selectattr('applicability.status', 'equalto', 'not_applicable') | list }}
+      {{ mssql_instances | default([]) | selectattr('applicability.status', 'equalto', 'blocked') | list }}
+    mssql_instances_not_applicable: []
+    mssql_instances_already_compliant: []
   changed_when: false
   tags:
     - discovery
@@ -604,7 +416,6 @@
         or (
           (
             mssql_instances | default([])
-            | rejectattr('applicability.status', 'equalto', 'out_of_scope')
             | rejectattr('probe_ok')
             | list | length
           ) > 0
@@ -618,7 +429,6 @@
             or (
               (
                 mssql_instances | default([])
-                | rejectattr('applicability.status', 'equalto', 'out_of_scope')
                 | rejectattr('probe_ok')
                 | list | length
               ) > 0
@@ -651,22 +461,13 @@
         else (
           'blocked'
           if (
-            (mssql_instance_scope_blocked | default(false) | bool)
-            or (mssql_topology_blocked | bool)
+            (mssql_topology_blocked | bool)
             or ((mssql_instances_blocked | default([]) | length) > 0)
-            or ((mssql_instances_not_applicable | default([]) | length) > 0)
           )
           else (
-            'already_compliant'
-            if (
-              (mssql_instances_needing_patch | default([]) | length) == 0
-              and (mssql_instances_already_compliant | default([]) | length) > 0
-            )
-            else (
-              'not_applicable'
-              if ((mssql_instances_targeted | default([]) | length) == 0)
-              else 'ok'
-            )
+            'not_applicable'
+            if ((mssql_instances_targeted | default([]) | length) == 0)
+            else 'ok'
           )
         )
       }}

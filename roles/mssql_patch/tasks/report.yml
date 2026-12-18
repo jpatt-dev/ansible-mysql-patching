@@ -41,20 +41,15 @@
   tags:
     - report
 
-- name: Derive patched from apply execution and post-build validation
+- name: Derive patched from WSUS install and postcheck health
   ansible.builtin.set_fact:
     mssql_patched: >-
       {{
         (patch_attempted | default(false) | bool)
+        and (mssql_wsus_install_ok | default(false) | bool)
         and (mssql_connectivity_ok | default(false) | bool)
         and ((mssql_post_instance_results | default([]) | length) > 0)
-        and (
-          (
-            mssql_post_instance_results | default([])
-            | rejectattr('build', 'equalto', mssql_definition_target_build | default(''))
-            | list | length
-          ) == 0
-        )
+        and ((postcheck_status | default('')) == 'ok')
       }}
   changed_when: false
   tags:
@@ -80,45 +75,40 @@
       {%- set o = ['failed', 'UNREACHABLE', fail_text | default('WinRM connectivity lost during ' ~ phase, true) | trim] -%}
       {%- elif phase in ['pre_reboot', 'post_reboot'] -%}
       {%- set o = ['failed', 'REBOOT_FAILED', (phase ~ ' failed: ' ~ fail_text) | trim] -%}
-      {%- elif phase == 'stage' -%}
-      {%- set o = ['failed', 'STAGING_FAILED', ('Staging failed: ' ~ fail_text) | trim] -%}
       {%- else -%}
-      {%- set o = ['failed', 'PATCH_INSTALL_FAILED', ('Patch apply failed: ' ~ fail_text) | trim] -%}
+      {%- set o = ['failed', 'PATCH_INSTALL_FAILED', ('WSUS apply failed: ' ~ fail_text) | trim] -%}
       {%- endif -%}
       {%- elif pre in ['blocked', 'failed'] or pstat == 'blocked' -%}
       {%- set o = ['blocked', 'PRECHECK_BLOCKED', 'Precheck blocked remediation' ~ ((': ' ~ gates) if gates else '')] -%}
       {%- elif not execute -%}
-      {%- if (mssql_wsus_resolve_status | default('')) == 'already_compliant' or mssql_discovery_status | default('') == 'already_compliant' -%}
-      {%- set o = ['already_compliant', 'ALREADY_AT_TARGET_BUILD', 'Targeted SQL instances already at target build'] -%}
-      {%- elif (mssql_patch_source | default('')) == 'wsus' and (mssql_wsus_resolve_status | default('')) == 'available' -%}
-      {%- set o = ['unknown', 'PRECHECK_READY', 'WSUS update resolved; remediation not executed in precheck mode'] -%}
+      {%- if (mssql_wsus_resolve_status | default('')) == 'none_applicable' -%}
+      {%- set o = ['none_applicable', 'NO_APPLICABLE_SQL_UPDATES', 'WSUS search succeeded with no applicable SQL updates'] -%}
+      {%- elif (mssql_wsus_resolve_status | default('')) == 'available' -%}
+      {%- set o = ['unknown', 'PRECHECK_READY', 'WSUS updates resolved; remediation not executed in precheck mode'] -%}
       {%- else -%}
       {%- set o = ['unknown', 'PRECHECK_READY', 'Precheck passed; remediation not executed in precheck mode'] -%}
       {%- endif -%}
       {%- elif not (mssql_remediation_eligible | default(false) | bool) -%}
       {%- set o = ['blocked', 'PRECHECK_BLOCKED', 'Precheck blocked remediation' ~ ((': ' ~ gates) if gates else '')] -%}
-      {%- elif stage_status | default('') == 'failed' -%}
-
-      {%- set o = ['failed', 'STAGING_FAILED', mssql_stage_failure_reason | default('Installer staging failed') | trim] -%}
+      {%- elif pstat == 'none_applicable' -%}
+      {%- set o = ['none_applicable', 'NO_APPLICABLE_SQL_UPDATES', 'WSUS search succeeded with no applicable SQL updates'] -%}
       {%- elif pstat == 'failed' -%}
-      {%- set o = ['failed', 'PATCH_INSTALL_FAILED', fail_text | default('SQL patch installation failed', true) | trim] -%}
+      {%- set o = ['failed', 'PATCH_INSTALL_FAILED', fail_text | default('SQL WSUS installation failed', true) | trim] -%}
       {%- elif not (mssql_connectivity_ok | default(false) | bool) -%}
       {%- set o = ['failed', 'UNREACHABLE', 'WinRM connectivity lost before final validation'] -%}
       {%- elif post == 'failed' -%}
-      {%- set o = ['failed', 'POSTCHECK_FAILED', 'Postcheck failed (build, service, or database validation)'] -%}
-      {%- elif pstat == 'already_compliant' -%}
-      {%- set o = ['already_compliant', 'ALREADY_AT_TARGET_BUILD', 'Targeted SQL instances already at target build'] -%}
+      {%- set o = ['failed', 'POSTCHECK_FAILED', 'Postcheck failed (service or database validation)'] -%}
       {%- elif pstat in ['success', 'reboot_required'] and (patch_attempted | default(false) | bool) -%}
       {%- if post == 'ok'
             and (mssql_patched | bool)
             and not (pending_reboot | default(false) | bool)
             and not (manual_followup_required | default(false) | bool)
             and (pstat == 'success' or (post_reboot_performed | default(false) | bool)) -%}
-      {%- set o = ['success', 'PATCH_SUCCESS', 'SQL patch applied and final validation passed'] -%}
+      {%- set o = ['success', 'PATCH_SUCCESS', 'SQL WSUS updates applied and final health validation passed'] -%}
       {%- elif pstat == 'reboot_required' and not (post_reboot_performed | default(false) | bool) -%}
-      {%- set o = ['degraded', 'POSTCHECK_DEGRADED', 'Patch applied; required reboot not performed'] -%}
+      {%- set o = ['degraded', 'POSTCHECK_DEGRADED', 'Updates applied; required reboot not performed'] -%}
       {%- else -%}
-      {%- set o = ['degraded', 'POSTCHECK_DEGRADED', 'Patch applied; follow-up required (pending reboot or manual attention)'] -%}
+      {%- set o = ['degraded', 'POSTCHECK_DEGRADED', 'Updates applied; follow-up required (pending reboot or manual attention)'] -%}
       {%- endif -%}
       {%- else -%}
       {%- set o = ['unknown', 'UNKNOWN_RESULT', 'Final outcome could not be established (patch_status=' ~ pstat ~ ')'] -%}
@@ -156,31 +146,26 @@
       reason_code: "{{ mssql_outcome.reason_code }}"
       discovery_status: "{{ mssql_discovery_status | default('n/a') }}"
       precheck_status: "{{ precheck_status | default('n/a') }}"
-      stage_status: "{{ stage_status | default('n/a') }}"
       patch_status: "{{ patch_status | default('not_attempted') }}"
       postcheck_status: "{{ postcheck_status | default('n/a') }}"
       reboot_required: "{{ reboot_required | default(false) | bool }}"
       pending_reboot: "{{ pending_reboot | default(false) | bool }}"
       pre_reboot_performed: "{{ pre_reboot_performed | default(false) | bool }}"
       post_reboot_performed: "{{ post_reboot_performed | default(false) | bool }}"
-      kb_id: "{{ kb_id | default('') }}"
-      sql_product_major_version: "{{ mssql_patch_definition.sql_product_major_version | default('') }}"
-      servicing_branch: "{{ mssql_patch_definition.servicing_branch | default('') }}"
-      target_build: "{{ mssql_definition_target_build | default('') }}"
-      patch_source: "{{ mssql_patch_source | default('') }}"
-      installer_filename: "{{ mssql_patch_definition.installer.filename | default('') }}"
-      installer_sha256: "{{ mssql_patch_definition.installer.checksum.value | default('') }}"
+      patch_source: wsus
       instances_targeted: "{{ mssql_instances_targeted | default([]) | map(attribute='instance_name') | list }}"
+      instance_majors: "{{ mssql_wsus_host_majors | default([]) }}"
       pre_builds: "{{ mssql_pre_builds | default([]) }}"
       post_builds: "{{ mssql_post_builds | default([]) }}"
       pre_instance_results: "{{ mssql_pre_instance_results | default([]) }}"
       post_instance_results: "{{ mssql_post_instance_results | default([]) }}"
-      installer_return_code: "{{ mssql_installer_return_code | default('not_available') }}"
-      installer_result_normalized: "{{ mssql_installer_result_normalized | default('not_available') }}"
+      selected_kbs: "{{ mssql_wsus_selected_kbs | default([]) }}"
+      selected_guids: "{{ mssql_wsus_selected_guids | default([]) }}"
+      selected_updates: "{{ mssql_wsus_selected_updates | default([]) }}"
       wsus_resolve_status: "{{ mssql_wsus_resolve_status | default('n/a') }}"
       wsus_resolve_reason: "{{ mssql_wsus_resolve_reason | default('') }}"
-      wsus_update_id: "{{ mssql_wsus_update_id | default('') }}"
-      wsus_update_title: "{{ mssql_wsus_update_title | default('') }}"
+      wsus_categories: "{{ mssql_wsus_categories_effective | default([]) }}"
+      wsus_accept_list: "{{ mssql_wsus_accept_list | default([]) }}"
       wsus_install_attempted: "{{ mssql_wsus_install_attempted | default(false) | bool }}"
       wsus_install_ok: "{{ mssql_wsus_install_ok | default(false) | bool }}"
       wsus_installed_guids: "{{ mssql_wsus_installed_guids | default([]) }}"
@@ -188,7 +173,6 @@
       change_validated: "{{ mssql_change_validated | default(false) | bool }}"
       change_validation_source: "{{ mssql_change_validation_source | default('') }}"
       failure_reason: "{{ mssql_failure_reason | default(mssql_apply_readiness_reason | default('')) }}"
-      setup_log_paths: "{{ mssql_setup_log_paths | default([]) }}"
       evidence_paths: "{{ mssql_evidence_paths | default([]) }}"
       started_at: "{{ mssql_job_started_at | default('') }}"
       ended_at: "{{ mssql_job_ended_at | default('') }}"
@@ -199,7 +183,7 @@
 - name: Derive target evidence path
   ansible.builtin.set_fact:
     mssql_evidence_summary_path: >-
-      {{ mssql_evidence_dir }}\mssql-patch-evidence-{{ inventory_hostname }}-{{ kb_id | default('nokb') }}-{{ mssql_run_id | default('run') }}.json
+      {{ mssql_evidence_dir }}\mssql-patch-evidence-{{ inventory_hostname }}-{{ (mssql_wsus_selected_kbs | default(['nokb']) | join('-')) | regex_replace('[^0-9A-Za-z_-]', '') | default('nokb', true) }}-{{ mssql_run_id | default('run') }}.json
   changed_when: false
   tags:
     - report

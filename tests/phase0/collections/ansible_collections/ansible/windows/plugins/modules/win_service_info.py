@@ -5,7 +5,10 @@ __metaclass__ = type
 import os
 
 from ansible.module_utils.basic import AnsibleModule
-from ansible_collections.ansible.windows.plugins.module_utils.phase0_state import read_json
+from ansible_collections.ansible.windows.plugins.module_utils.phase0_state import (
+    is_installed,
+    read_json,
+)
 
 
 def current_host():
@@ -44,6 +47,8 @@ def run_module():
         )
 
     raw_state = str(scen.get('service_state', 'started')).lower()
+    if scen.get('postcheck_fail') and is_installed(hostname):
+        raw_state = 'stopped'
     if raw_state in ('running', 'started'):
         state = 'started'
     elif raw_state in ('stopped', 'stop'):

@@ -1,15 +1,15 @@
 #!/usr/bin/python
-# Mock ansible.windows.win_shell for Phase 0 role tests.
+# Mock ansible.windows.win_shell for offline WSUS simplified role tests.
 from __future__ import absolute_import, division, print_function
 __metaclass__ = type
 
 import json
 import os
+import re
 
 from ansible.module_utils.basic import AnsibleModule
 from ansible_collections.ansible.windows.plugins.module_utils.phase0_state import (
     is_installed,
-    mark_installed,
     pending_cleared,
     read_json,
 )
@@ -44,37 +44,53 @@ def registry_payload(scen):
         'is_default': True,
         'service_name': 'MSSQLSERVER',
         'agent_service_name': 'SQLSERVERAGENT',
-        'registry_version': scen.get('registry_version', '16.0.4125.3'),
+        'registry_version': scen.get('registry_version', scen.get('build_before', '16.0.4125.3')),
         'edition': 'Enterprise Edition',
     }]
     return {'instances': instances, 'error': None}
 
 
-def current_build(hostname, scen):
-    before = scen.get('build_before', '16.0.4125.3')
-    after = scen.get('build_after', scen.get('target_build', '16.0.4135.4'))
+def extract_instance_name(script):
+    match = re.search(r"\$instanceName\s*=\s*'([^']+)'", script)
+    if match:
+        return match.group(1)
+    return 'MSSQLSERVER'
+
+
+def instance_config(scen, instance_name):
+    for item in scen.get('instances') or []:
+        if str(item.get('instance_name', '')) == str(instance_name):
+            return item
+    return {}
+
+
+def current_build(hostname, scen, instance_name='MSSQLSERVER'):
+    cfg = instance_config(scen, instance_name)
+    before = cfg.get('build_before', scen.get('build_before', '16.0.4125.3'))
+    after = cfg.get('build_after', scen.get('build_after', '16.0.4135.4'))
     if is_installed(hostname) and not scen.get('postcheck_fail', False):
         return after
     return before
 
 
-def serverproperty_payload(hostname, scen):
-    service_state = scen.get('service_state', 'Running')
+def serverproperty_payload(hostname, scen, instance_name='MSSQLSERVER'):
+    cfg = instance_config(scen, instance_name)
+    service_state = cfg.get('service_state', scen.get('service_state', 'Running'))
     if str(service_state).lower() not in ('running', 'started'):
         return {
             'ok': False,
             'error': 'SQL instance service not running: ' + str(service_state),
             'service_state': str(service_state),
         }
-    if scen.get('probe_fail'):
+    if cfg.get('probe_fail', scen.get('probe_fail')):
         return {
             'ok': False,
             'error': scen.get('probe_error', 'mock SERVERPROPERTY probe failure'),
             'service_state': 'Running',
         }
 
-    build = current_build(hostname, scen)
-    if scen.get('unknown_version'):
+    build = current_build(hostname, scen, instance_name)
+    if cfg.get('unknown_version', scen.get('unknown_version')):
         return {
             'ok': True,
             'product_version': '',
@@ -90,7 +106,7 @@ def serverproperty_payload(hostname, scen):
         }
 
     major = int(str(build).split('.')[0])
-    branch = scen.get('servicing_branch', 'CU')
+    branch = cfg.get('servicing_branch', scen.get('servicing_branch', 'CU'))
     update_level = 'CU15' if branch == 'CU' else 'GDR'
     return {
         'ok': True,
@@ -98,27 +114,13 @@ def serverproperty_payload(hostname, scen):
         'product_level': 'RTM',
         'product_update_level': update_level,
         'product_update_reference': scen.get('kb_id', 'KB5041321'),
-        'is_clustered': bool(scen.get('is_clustered', False)),
-        'is_hadr_enabled': bool(scen.get('is_hadr_enabled', False)),
+        'is_clustered': bool(cfg.get('is_clustered', scen.get('is_clustered', False))),
+        'is_hadr_enabled': bool(cfg.get('is_hadr_enabled', scen.get('is_hadr_enabled', False))),
         'major_version': major,
         'servicing_branch_inferred': branch,
-        'server': 'localhost',
+        'server': 'localhost' if instance_name == 'MSSQLSERVER' else ('localhost\\' + instance_name),
         'service_state': 'Running',
     }
-
-
-def wrapper_payload(hostname, scen):
-    exit_code = int(scen.get('installer_exit_code', 0))
-    if exit_code in (0, 3010):
-        mark_installed(hostname, exit_code)
-    payload = {
-        'ok': True,
-        'exit_code': exit_code,
-        'setup_log_paths': [],
-        'evidence_paths': ['C:\\ProgramData\\AAP\\mssql_patch\\evidence\\mock.txt'],
-        'error': None,
-    }
-    return json.dumps(payload, separators=(',', ':')), exit_code
 
 
 def run_module():
@@ -150,9 +152,11 @@ def run_module():
     elif 'Instance Names\\SQL' in script or 'Instance Names\\\\SQL' in script:
         stdout = json.dumps(registry_payload(scen), separators=(',', ':'))
     elif 'SERVERPROPERTY' in script or 'ProductVersion' in script:
-        stdout = json.dumps(serverproperty_payload(hostname, scen), separators=(',', ':'))
-    elif 'Invoke-MssqlPatch' in script or 'InstallerPath' in script:
-        stdout, rc = wrapper_payload(hostname, scen)
+        instance_name = extract_instance_name(script)
+        stdout = json.dumps(
+            serverproperty_payload(hostname, scen, instance_name),
+            separators=(',', ':'),
+        )
     elif 'Get-PSDrive' in script:
         stdout = str(int(scen.get('free_disk_mb', 20480)))
     elif 'Win32_OperatingSystem' in script or 'Win32_ComputerSystem' in script:

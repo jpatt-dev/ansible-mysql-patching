@@ -1,0 +1,408 @@
+---
+# Controlled WSUS installation for MSSQL.
+# Separate from the executable apply path; never falls back to EXE staging/install.
+#
+# Residual risk: ansible.windows.win_updates cannot pin installation to a GUID.
+# accept_list is an unanchored-capable regex filter (we anchor KB digits), and
+# category_names narrow the catalog, but the module may still select a different
+# update that matches those filters between search and install. This role
+# re-resolves immediately before install and validates the installed GUID set
+# after the fact; it cannot eliminate TOCTOU catalog drift.
+
+- name: Initialize WSUS apply control facts
+  ansible.builtin.set_fact:
+    mssql_apply_blocked: false
+    mssql_apply_readiness_blocked: false
+    mssql_apply_readiness_reason: ""
+    patch_attempted: false
+    patch_status: "{{ patch_status | default('not_attempted') }}"
+    mssql_wsus_install_attempted: false
+    mssql_wsus_installed_guids: []
+    mssql_wsus_install_ok: false
+    # Do not fabricate executable installer return codes for WSUS installs.
+    mssql_installer_return_code: not_available
+    mssql_installer_result_normalized: not_available
+    pre_reboot_performed: false
+  changed_when: false
+  tags:
+    - apply
+    - wsus
+
+- name: Snapshot precheck-resolved WSUS selection before re-resolve
+  ansible.builtin.set_fact:
+    mssql_wsus_preinstall_update_id: "{{ mssql_wsus_update_id | default('') }}"
+    mssql_wsus_preinstall_update_title: "{{ mssql_wsus_update_title | default('') }}"
+    mssql_wsus_preinstall_selected_update: "{{ mssql_wsus_selected_update | default({}) }}"
+    mssql_wsus_preinstall_resolve_status: "{{ mssql_wsus_resolve_status | default('') }}"
+  changed_when: false
+  tags:
+    - apply
+    - wsus
+
+- name: Block WSUS apply when precheck did not yield exactly one verified update
+  ansible.builtin.set_fact:
+    mssql_apply_readiness_blocked: true
+    patch_status: blocked
+    mssql_apply_readiness_reason: >-
+      WSUS apply requires precheck resolve status=available with exactly one
+      verified update (got status={{ mssql_wsus_preinstall_resolve_status }},
+      id={{ mssql_wsus_preinstall_update_id }}).
+  when:
+    - mssql_wsus_preinstall_resolve_status != 'available'
+      or (mssql_wsus_preinstall_update_id | default('') | length) == 0
+  changed_when: false
+  tags:
+    - apply
+    - wsus
+
+- name: Re-check pending reboot before WSUS install
+  ansible.builtin.include_tasks: pending_reboot.yml
+  when: not (mssql_apply_readiness_blocked | default(false) | bool)
+  tags:
+    - apply
+    - wsus
+
+- name: Block WSUS apply when pending reboot status is unknown
+  ansible.builtin.set_fact:
+    mssql_apply_readiness_blocked: true
+    patch_status: blocked
+    mssql_apply_readiness_reason: Pending reboot status unknown — WSUS remediation blocked.
+  when:
+    - not (mssql_apply_readiness_blocked | default(false) | bool)
+    - not (mssql_pending_reboot_known | default(false) | bool)
+  changed_when: false
+  tags:
+    - apply
+    - wsus
+
+- name: Block WSUS apply when pending reboot remains
+  ansible.builtin.set_fact:
+    mssql_apply_readiness_blocked: true
+    patch_status: blocked
+    mssql_apply_readiness_reason: >-
+      Pending reboot must be cleared by the owning patch cycle before WSUS SQL
+      patch install. The WSUS path does not perform pre-patch reboots.
+  when:
+    - not (mssql_apply_readiness_blocked | default(false) | bool)
+    - pending_reboot | default(false) | bool
+  changed_when: false
+  tags:
+    - apply
+    - wsus
+
+- name: Evaluate approved maintenance window for WSUS install
+  ansible.builtin.set_fact:
+    mssql_wsus_window_active: >-
+      {{
+        (mssql_window_timestamps_valid | default(false) | bool)
+        and ((mssql_maintenance_window_start | default('') | string | trim | length) > 0)
+        and ((mssql_maintenance_window_end | default('') | string | trim | length) > 0)
+        and (
+          (mssql_maintenance_window_start | string)
+          is match('^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$')
+        )
+        and (
+          (mssql_maintenance_window_end | string)
+          is match('^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$')
+        )
+        and (
+          (mssql_maintenance_window_start | string)
+          <= now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ')
+        )
+        and (
+          now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ')
+          <= (mssql_maintenance_window_end | string)
+        )
+      }}
+  when: not (mssql_apply_readiness_blocked | default(false) | bool)
+  changed_when: false
+  tags:
+    - apply
+    - wsus
+
+- name: Block WSUS apply outside an approved maintenance window
+  ansible.builtin.set_fact:
+    mssql_apply_readiness_blocked: true
+    patch_status: blocked
+    mssql_apply_readiness_reason: >-
+      WSUS install requires an active approved maintenance window
+      (start={{ mssql_maintenance_window_start | default('') }},
+      end={{ mssql_maintenance_window_end | default('') }}).
+  when:
+    - not (mssql_apply_readiness_blocked | default(false) | bool)
+    - not (mssql_wsus_window_active | default(false) | bool)
+  changed_when: false
+  tags:
+    - apply
+    - wsus
+
+- name: Block WSUS apply without verified change authorization
+  ansible.builtin.set_fact:
+    mssql_apply_readiness_blocked: true
+    patch_status: blocked
+    mssql_apply_readiness_reason: >-
+      WSUS install requires verified change authorization from the client
+      ServiceNow/AAP workflow (mssql_change_validated=true with non-empty
+      change_ticket_id). An operator-supplied boolean alone is not accepted.
+  when:
+    - not (mssql_apply_readiness_blocked | default(false) | bool)
+    - >
+      not (
+        (mssql_change_validated | default(false) | bool)
+        and ((change_ticket_id | default('') | string | trim | length) > 0)
+      )
+  changed_when: false
+  tags:
+    - apply
+    - wsus
+
+- name: Block WSUS apply when topology or instance scope is unsafe
+  ansible.builtin.set_fact:
+    mssql_apply_readiness_blocked: true
+    patch_status: blocked
+    mssql_apply_readiness_reason: >-
+      {{
+        'AG/FCI or unknown topology — WSUS remediation blocked.'
+        if (mssql_topology_blocked | default(false) | bool)
+        else (
+          mssql_instance_scope_block_reason | default('instance_scope not safely implemented')
+          if (mssql_instance_scope_blocked | default(false) | bool)
+          else 'One or more targeted instances failed applicability checks.'
+        )
+      }}
+  when:
+    - not (mssql_apply_readiness_blocked | default(false) | bool)
+    - >
+      (mssql_topology_blocked | default(false) | bool)
+      or (mssql_instance_scope_blocked | default(false) | bool)
+      or ((mssql_instances_blocked | default([]) | length) > 0)
+  changed_when: false
+  tags:
+    - apply
+    - wsus
+
+- name: Re-resolve WSUS update immediately before installation
+  ansible.builtin.include_tasks: wsus_resolve.yml
+  when: not (mssql_apply_readiness_blocked | default(false) | bool)
+  tags:
+    - apply
+    - wsus
+
+- name: Block when pre-install re-resolve no longer yields the same verified update
+  ansible.builtin.set_fact:
+    mssql_apply_readiness_blocked: true
+    patch_status: blocked
+    mssql_apply_readiness_reason: >-
+      WSUS selection changed between precheck and install
+      (precheck_id={{ mssql_wsus_preinstall_update_id }},
+      reresolve_status={{ mssql_wsus_resolve_status | default('') }},
+      reresolve_id={{ mssql_wsus_update_id | default('') }}).
+      Installation blocked; win_updates cannot pin by GUID.
+  when:
+    - not (mssql_apply_readiness_blocked | default(false) | bool)
+    - >
+      (mssql_wsus_resolve_status | default('')) != 'available'
+      or (mssql_wsus_update_id | default('')) != (mssql_wsus_preinstall_update_id | default(''))
+      or (
+        (mssql_wsus_selected_update.kb | default([]) | map('string') | list | sort)
+        != (mssql_wsus_preinstall_selected_update.kb | default([]) | map('string') | list | sort)
+      )
+      or (
+        (mssql_wsus_selected_update.categories | default([]) | map('string') | map('lower') | list | sort)
+        != (mssql_wsus_preinstall_selected_update.categories | default([]) | map('string') | map('lower') | list | sort)
+      )
+  changed_when: false
+  tags:
+    - apply
+    - wsus
+
+- name: Install the verified MSSQL update from the managed update server
+  when: not (mssql_apply_readiness_blocked | default(false) | bool)
+  tags:
+    - apply
+    - wsus
+  block:
+    - name: Apply WSUS update without automatic reboot
+      ansible.windows.win_updates:
+        state: installed
+        category_names: "{{ mssql_wsus_categories_effective }}"
+        accept_list:
+          - "^{{ mssql_wsus_kb_digits }}$"
+          - "^KB{{ mssql_wsus_kb_digits }}$"
+        server_selection: managed_server
+        reboot: false
+      register: mssql_wsus_install
+      ignore_unreachable: true
+
+    - name: Mark WSUS install attempted
+      ansible.builtin.set_fact:
+        patch_attempted: true
+        mssql_wsus_install_attempted: true
+      changed_when: false
+  rescue:
+    - name: Record WSUS install operational failure
+      ansible.builtin.set_fact:
+        patch_attempted: true
+        mssql_wsus_install_attempted: true
+        mssql_wsus_install_ok: false
+        patch_status: failed
+        mssql_installer_result_normalized: failed
+        mssql_apply_readiness_reason: >-
+          WSUS win_updates install failed
+          (msg={{ ansible_failed_result.msg | default(ansible_failed_result | string) }}).
+        mssql_failure_reason: >-
+          WSUS win_updates install failed
+          (msg={{ ansible_failed_result.msg | default(ansible_failed_result | string) }}).
+      changed_when: false
+
+- name: Fail closed when WSUS install host became unreachable
+  ansible.builtin.set_fact:
+    patch_status: failed
+    mssql_wsus_install_ok: false
+    mssql_installer_result_normalized: failed
+    mssql_failure_reason_code: UNREACHABLE
+    mssql_apply_readiness_reason: Host became unreachable during WSUS install.
+    mssql_failure_reason: Host became unreachable during WSUS install.
+  when:
+    - mssql_wsus_install_attempted | default(false) | bool
+    - not (patch_status | default('') == 'failed')
+    - mssql_wsus_install is defined
+    - not (mssql_wsus_install is skipped)
+    - mssql_wsus_install.unreachable | default(false) | bool
+  changed_when: false
+  tags:
+    - apply
+    - wsus
+
+- name: Validate WSUS installation module result structure
+  ansible.builtin.set_fact:
+    mssql_wsus_install_updates: "{{ mssql_wsus_install.updates | default({}) }}"
+    mssql_wsus_install_failed_count: "{{ mssql_wsus_install.failed_update_count | default(0) | int }}"
+    mssql_wsus_install_installed_count: "{{ mssql_wsus_install.installed_update_count | default(0) | int }}"
+    mssql_wsus_installed_guids: "{{ (mssql_wsus_install.updates | default({})) | dict2items | map(attribute='key') | list }}"
+    mssql_wsus_install_reboot_required: "{{ mssql_wsus_install.reboot_required | default(false) | bool }}"
+  when:
+    - mssql_wsus_install_attempted | default(false) | bool
+    - not (patch_status | default('') in ['failed', 'blocked'])
+    - mssql_wsus_install is defined
+    - not (mssql_wsus_install is skipped)
+    - not (mssql_wsus_install.unreachable | default(false) | bool)
+    - mssql_wsus_install.updates is defined
+    - mssql_wsus_install.updates is mapping
+  changed_when: false
+  tags:
+    - apply
+    - wsus
+
+- name: Fail closed when WSUS install result structure is unexpected
+  ansible.builtin.set_fact:
+    patch_status: failed
+    mssql_wsus_install_ok: false
+    mssql_installer_result_normalized: failed
+    mssql_apply_readiness_reason: >-
+      WSUS install did not return the expected updates mapping; installation
+      outcome cannot be verified.
+    mssql_failure_reason: >-
+      WSUS install did not return the expected updates mapping; installation
+      outcome cannot be verified.
+  when:
+    - mssql_wsus_install_attempted | default(false) | bool
+    - not (patch_status | default('') in ['failed', 'blocked'])
+    - >
+      mssql_wsus_install is not defined
+      or (mssql_wsus_install is skipped)
+      or (mssql_wsus_install.updates is not defined)
+      or (mssql_wsus_install.updates is not mapping)
+  changed_when: false
+  tags:
+    - apply
+    - wsus
+
+- name: Fail closed when WSUS install reported failed updates
+  ansible.builtin.set_fact:
+    patch_status: failed
+    mssql_wsus_install_ok: false
+    mssql_installer_result_normalized: failed
+    mssql_apply_readiness_reason: >-
+      WSUS install reported failed_update_count={{ mssql_wsus_install_failed_count | default(0) }}.
+    mssql_failure_reason: >-
+      WSUS install reported failed_update_count={{ mssql_wsus_install_failed_count | default(0) }}.
+  when:
+    - mssql_wsus_install_attempted | default(false) | bool
+    - not (patch_status | default('') in ['failed', 'blocked'])
+    - (mssql_wsus_install_failed_count | default(0) | int) > 0
+  changed_when: false
+  tags:
+    - apply
+    - wsus
+
+- name: Fail closed when installed update set is not exactly the resolved GUID
+  ansible.builtin.set_fact:
+    patch_status: failed
+    mssql_wsus_install_ok: false
+    mssql_installer_result_normalized: failed
+    mssql_apply_readiness_reason: >-
+      WSUS install must install exactly the resolved GUID
+      {{ mssql_wsus_preinstall_update_id }}
+      (installed_count={{ mssql_wsus_install_installed_count | default(0) }},
+      installed_guids={{ mssql_wsus_installed_guids | default([]) }},
+      updates_keys={{ mssql_wsus_installed_guids | default([]) }}).
+      Unexpected or missing installed updates are not accepted.
+    mssql_failure_reason: >-
+      WSUS install GUID set mismatch versus resolved update
+      {{ mssql_wsus_preinstall_update_id }}.
+  when:
+    - mssql_wsus_install_attempted | default(false) | bool
+    - not (patch_status | default('') in ['failed', 'blocked'])
+    - >
+      (mssql_wsus_install_installed_count | default(0) | int) != 1
+      or ((mssql_wsus_installed_guids | default([]) | length) != 1)
+      or ((mssql_wsus_installed_guids | default([]) | first | string)
+          != (mssql_wsus_preinstall_update_id | string))
+  changed_when: false
+  tags:
+    - apply
+    - wsus
+
+- name: Normalize successful WSUS install outcome
+  ansible.builtin.set_fact:
+    mssql_wsus_install_ok: true
+    mssql_installer_result_normalized: >-
+      {{
+        'reboot_required'
+        if (mssql_wsus_install_reboot_required | default(false) | bool)
+        else 'success'
+      }}
+    mssql_reboot_required: "{{ mssql_wsus_install_reboot_required | default(false) | bool }}"
+    reboot_required: "{{ mssql_wsus_install_reboot_required | default(false) | bool }}"
+    patch_status: >-
+      {{
+        'reboot_required'
+        if (mssql_wsus_install_reboot_required | default(false) | bool)
+        else 'success'
+      }}
+  when:
+    - mssql_wsus_install_attempted | default(false) | bool
+    - not (patch_status | default('') in ['failed', 'blocked'])
+    - (mssql_wsus_install_installed_count | default(0) | int) == 1
+    - (mssql_wsus_installed_guids | default([]) | length) == 1
+    - (mssql_wsus_installed_guids | first | string) == (mssql_wsus_preinstall_update_id | string)
+  changed_when: false
+  tags:
+    - apply
+    - wsus
+
+- name: Report WSUS apply outcome
+  ansible.builtin.debug:
+    msg: >-
+      apply_wsus host={{ inventory_hostname }}
+      attempted={{ patch_attempted | default(false) }}
+      status={{ patch_status | default('n/a') }}
+      result={{ mssql_installer_result_normalized | default('n/a') }}
+      resolved_guid={{ mssql_wsus_preinstall_update_id | default('') }}
+      installed_guids={{ mssql_wsus_installed_guids | default([]) }}
+      reason={{ mssql_apply_readiness_reason | default('') }}
+  changed_when: false
+  tags:
+    - apply
+    - wsus

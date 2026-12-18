@@ -23,13 +23,13 @@
 - name: Precheck and set remediation eligibility
   ansible.builtin.include_tasks: precheck.yml
 
-- name: Remediation lifecycle
+# Executable remediation path. Never used when mssql_patch_source=wsus.
+- name: Executable remediation lifecycle
   when:
     - mssql_execute_patch | default(false) | bool
     - mssql_remediation_eligible | default(false) | bool
     - not (patching_exception_active | default(false) | bool)
     - mssql_remediation_required | default(true) | bool
-    # Phase 2: only the executable path may remediate. WSUS remains resolve-only.
     - (mssql_patch_source | default('')) == 'executable'
   ignore_unreachable: true
   block:
@@ -89,7 +89,7 @@
         - name: Connectivity checkpoint after post-reboot
           ansible.builtin.include_tasks: connectivity_checkpoint.yml
   rescue:
-    - name: Record remediation operational failure
+    - name: Record executable remediation operational failure
       ansible.builtin.set_fact:
         patch_status: failed
         mssql_lifecycle_failed: true
@@ -98,7 +98,61 @@
         mssql_apply_readiness_reason: "{{ ansible_failed_result.msg | default('remediation failed') }}"
       changed_when: false
 
-    - name: Classify remediation failure connectivity
+    - name: Classify executable remediation failure connectivity
+      ansible.builtin.include_tasks: connectivity_checkpoint.yml
+
+# WSUS remediation path. Separate from executable; no pre-patch reboot and no EXE staging.
+# Production remains disabled until mssql_wsus_remediation_enabled is explicitly turned on
+# after client ServiceNow change validation and verified WSUS product metadata review.
+- name: WSUS remediation lifecycle
+  when:
+    - mssql_execute_patch | default(false) | bool
+    - mssql_remediation_eligible | default(false) | bool
+    - not (patching_exception_active | default(false) | bool)
+    - mssql_remediation_required | default(true) | bool
+    - (mssql_patch_source | default('')) == 'wsus'
+    - mssql_wsus_remediation_enabled | default(false) | bool
+  ignore_unreachable: true
+  block:
+    - name: WSUS apply phase
+      when: not (mssql_lifecycle_failed | bool)
+      block:
+        - name: Mark WSUS apply phase
+          ansible.builtin.set_fact:
+            mssql_lifecycle_phase: apply
+            pre_reboot_performed: false
+
+        - name: Apply SQL patch via WSUS
+          ansible.builtin.include_tasks: apply_wsus.yml
+
+        - name: Connectivity checkpoint after WSUS apply
+          ansible.builtin.include_tasks: connectivity_checkpoint.yml
+
+    - name: WSUS post-reboot phase
+      when: not (mssql_lifecycle_failed | bool)
+      block:
+        - name: Mark WSUS post-reboot phase
+          ansible.builtin.set_fact:
+            mssql_lifecycle_phase: post_reboot
+
+        - name: Optional post-patch reboot after WSUS install
+          ansible.builtin.include_tasks: reboot.yml
+          vars:
+            mssql_reboot_phase: post
+
+        - name: Connectivity checkpoint after WSUS post-reboot
+          ansible.builtin.include_tasks: connectivity_checkpoint.yml
+  rescue:
+    - name: Record WSUS remediation operational failure
+      ansible.builtin.set_fact:
+        patch_status: failed
+        mssql_lifecycle_failed: true
+        mssql_lifecycle_failed_phase: "{{ mssql_lifecycle_phase | default('unknown') }}"
+        mssql_failure_reason: "{{ ansible_failed_result.msg | default(ansible_failed_result | string) }}"
+        mssql_apply_readiness_reason: "{{ ansible_failed_result.msg | default('WSUS remediation failed') }}"
+      changed_when: false
+
+    - name: Classify WSUS remediation failure connectivity
       ansible.builtin.include_tasks: connectivity_checkpoint.yml
 
 - name: Record already-compliant outcome without remediation

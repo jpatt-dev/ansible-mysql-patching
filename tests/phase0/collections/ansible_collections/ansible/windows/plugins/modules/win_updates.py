@@ -1,5 +1,5 @@
 #!/usr/bin/python
-# Mock ansible.windows.win_updates for Phase 2 WSUS resolve tests.
+# Mock ansible.windows.win_updates for Phase 2/3 WSUS resolve and install tests.
 from __future__ import absolute_import, division, print_function
 __metaclass__ = type
 
@@ -7,7 +7,11 @@ import os
 import re
 
 from ansible.module_utils.basic import AnsibleModule
-from ansible_collections.ansible.windows.plugins.module_utils.phase0_state import read_json
+from ansible_collections.ansible.windows.plugins.module_utils.phase0_state import (
+    mark_installed,
+    read_json,
+    write_json,
+)
 
 
 def current_host():
@@ -21,7 +25,6 @@ def scenario(hostname):
 def kb_matches(accept_list, kb_values):
     if not accept_list:
         return True
-    # Malformed kb (string/null) cannot match accept_list filters.
     if isinstance(kb_values, str) or not isinstance(kb_values, (list, tuple)):
         return False
     norm = []
@@ -70,7 +73,6 @@ def build_update_payload(item, preserve_raw=False):
         }
         if 'installed' in item:
             payload['installed'] = item.get('installed')
-        # Omit installed entirely when scenario wants missing key.
         return str(guid), payload
 
     payload = {
@@ -82,6 +84,61 @@ def build_update_payload(item, preserve_raw=False):
         'id': str(guid),
     }
     return str(guid), payload
+
+
+def default_raw_updates(scen):
+    if scen.get('wsus_default_update', False):
+        kb = str(scen.get('kb_id', 'KB5041321')).upper()
+        digits = kb[2:] if kb.startswith('KB') else kb
+        return [{
+            'id': scen.get('wsus_update_id', '11111111-2222-3333-4444-555555555555'),
+            'title': scen.get(
+                'wsus_update_title',
+                'Cumulative Update 15 for SQL Server 2022 (KB{0})'.format(digits),
+            ),
+            'kb': [digits],
+            'categories': scen.get('wsus_categories', ['SQL Server 2022']),
+            'installed': False,
+        }]
+    return []
+
+
+def collect_updates(hostname, scen, module, search_count):
+    raw_updates = scen.get('wsus_updates')
+    if raw_updates is None:
+        raw_updates = default_raw_updates(scen)
+
+    # After the first successful search, optionally swap GUID to simulate
+    # catalog drift on the immediate pre-install re-resolve.
+    prior_guid = read_json(hostname, 'wsus_last_search_guid', default=None)
+    if scen.get('wsus_reresolve_change_guid') and prior_guid:
+        alt = []
+        for item in raw_updates:
+            cloned = dict(item)
+            cloned['id'] = scen.get(
+                'wsus_reresolve_guid',
+                'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+            )
+            alt.append(cloned)
+        raw_updates = alt
+
+    accept_list = module.params.get('accept_list') or []
+    category_names = module.params.get('category_names') or []
+    bypass_filters = bool(scen.get('wsus_return_all', False))
+    preserve_raw = bool(scen.get('wsus_preserve_raw_meta', False))
+
+    updates = {}
+    for item in raw_updates:
+        if not bypass_filters:
+            if not category_matches(category_names, item.get('categories')):
+                continue
+            if not kb_matches(accept_list, item.get('kb')):
+                continue
+        guid, payload = build_update_payload(item, preserve_raw=preserve_raw)
+        if not guid:
+            continue
+        updates[guid] = payload
+    return updates
 
 
 def run_module():
@@ -104,66 +161,84 @@ def run_module():
     scen = scenario(hostname)
     state = module.params.get('state') or 'installed'
 
-    if state != 'searched':
-        module.fail_json(msg='Phase 2 mock win_updates only supports state=searched')
-
     if module.params.get('server_selection') != 'managed_server':
-        module.fail_json(msg='Phase 2 mock requires server_selection=managed_server')
+        module.fail_json(msg='Phase 2/3 mock requires server_selection=managed_server')
 
-    updates = {}
-    raw_updates = scen.get('wsus_updates')
-    if raw_updates is None:
-        # Default synthetic SQL CU update for the requested KB when tests opt in.
-        if scen.get('wsus_default_update', False):
-            kb = str(scen.get('kb_id', 'KB5041321')).upper()
-            digits = kb[2:] if kb.startswith('KB') else kb
-            raw_updates = [{
-                'id': scen.get('wsus_update_id', '11111111-2222-3333-4444-555555555555'),
-                'title': scen.get(
-                    'wsus_update_title',
-                    'Cumulative Update 15 for SQL Server 2022 (KB{0})'.format(digits),
-                ),
-                'kb': [digits],
-                'categories': scen.get('wsus_categories', ['SQL Server 2022']),
-                'installed': False,
-            }]
-        else:
-            raw_updates = []
+    if module.params.get('reboot') is not False:
+        module.fail_json(msg='Phase 2/3 mock requires reboot=false (Ansible owns reboot)')
 
-    accept_list = module.params.get('accept_list') or []
-    category_names = module.params.get('category_names') or []
-    bypass_filters = bool(scen.get('wsus_return_all', False))
-    preserve_raw = bool(scen.get('wsus_preserve_raw_meta', False))
+    search_meta = read_json(hostname, 'wsus_search_count', default={'count': 0}) or {'count': 0}
 
-    for item in raw_updates:
-        if not bypass_filters:
-            if not category_matches(category_names, item.get('categories')):
-                continue
-            if not kb_matches(accept_list, item.get('kb')):
-                continue
-        guid, payload = build_update_payload(item, preserve_raw=preserve_raw)
-        if not guid:
-            continue
-        updates[guid] = payload
+    if state == 'searched':
+        search_meta['count'] = int(search_meta.get('count', 0)) + 1
+        write_json(hostname, 'wsus_search_count', search_meta)
+        updates = collect_updates(hostname, scen, module, search_meta['count'])
 
-    if scen.get('wsus_search_fail'):
-        # Failed search may still carry a partial updates mapping; callers must
-        # not treat that as a successful empty/partial catalog result.
-        fail_kwargs = {
-            'msg': scen.get('wsus_search_error', 'mock WSUS search failure'),
-        }
-        if scen.get('wsus_search_partial_updates'):
-            fail_kwargs['updates'] = updates
-            fail_kwargs['found_update_count'] = len(updates)
-        module.fail_json(**fail_kwargs)
+        if scen.get('wsus_search_fail'):
+            fail_kwargs = {
+                'msg': scen.get('wsus_search_error', 'mock WSUS search failure'),
+            }
+            if scen.get('wsus_search_partial_updates'):
+                fail_kwargs['updates'] = updates
+                fail_kwargs['found_update_count'] = len(updates)
+            module.fail_json(**fail_kwargs)
+
+        if len(updates) == 1:
+            write_json(hostname, 'wsus_last_search_guid', list(updates.keys())[0])
+
+        module.exit_json(
+            changed=False,
+            reboot_required=False,
+            found_update_count=len(updates),
+            installed_update_count=0,
+            failed_update_count=0,
+            updates=updates,
+            filtered_updates={},
+        )
+
+    if state != 'installed':
+        module.fail_json(msg='Phase 2/3 mock win_updates only supports state=searched|installed')
+
+    # Install path
+    if scen.get('wsus_install_fail'):
+        module.fail_json(msg=scen.get('wsus_install_error', 'mock WSUS install failure'))
+
+    # Use the latest resolved catalog view (post re-resolve search count).
+    updates = collect_updates(hostname, scen, module, max(int(search_meta.get('count', 0)), 1))
+    if not updates and scen.get('wsus_default_update', False):
+        updates = collect_updates(hostname, dict(scen, wsus_updates=None), module, 1)
+
+    installed = {}
+    if scen.get('wsus_install_unexpected_guid'):
+        unexpected_id = str(scen.get('wsus_install_unexpected_guid'))
+        sample = next(iter(updates.values()), {
+            'title': 'Unexpected Windows update',
+            'kb': ['5041321'],
+            'categories': ['Windows Server 2022'],
+            'installed': True,
+            'downloaded': True,
+            'id': unexpected_id,
+        })
+        installed[unexpected_id] = dict(sample, installed=True, downloaded=True, id=unexpected_id)
+    else:
+        for guid, payload in updates.items():
+            installed[guid] = dict(payload, installed=True, downloaded=True)
+
+    failed_count = int(scen.get('wsus_install_failed_count', 0))
+    reboot_required = bool(scen.get('wsus_install_reboot_required', False))
+    mark_installed(hostname, 0 if failed_count == 0 else 1)
+    write_json(hostname, 'wsus_installed', {
+        'guids': list(installed.keys()),
+        'reboot_required': reboot_required,
+    })
 
     module.exit_json(
-        changed=False,
-        reboot_required=False,
+        changed=len(installed) > 0,
+        reboot_required=reboot_required,
         found_update_count=len(updates),
-        installed_update_count=0,
-        failed_update_count=0,
-        updates=updates,
+        installed_update_count=len(installed),
+        failed_update_count=failed_count,
+        updates=installed,
         filtered_updates={},
     )
 

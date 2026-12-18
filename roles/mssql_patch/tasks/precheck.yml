@@ -477,19 +477,114 @@
   tags:
     - precheck
 
-- name: Gate — WSUS remediation remains blocked in Phase 2
+- name: Evaluate maintenance window activity for WSUS eligibility
+  ansible.builtin.set_fact:
+    mssql_wsus_window_active: >-
+      {{
+        (mssql_window_timestamps_valid | default(false) | bool)
+        and ((mssql_maintenance_window_start | default('') | string | trim | length) > 0)
+        and ((mssql_maintenance_window_end | default('') | string | trim | length) > 0)
+        and (
+          (mssql_maintenance_window_start | string)
+          is match('^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$')
+        )
+        and (
+          (mssql_maintenance_window_end | string)
+          is match('^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$')
+        )
+        and (
+          (mssql_maintenance_window_start | string)
+          <= now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ')
+        )
+        and (
+          now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ')
+          <= (mssql_maintenance_window_end | string)
+        )
+      }}
+  when:
+    - not (patching_exception_active | default(false) | bool)
+    - (mssql_patch_source | default('')) == 'wsus'
+  changed_when: false
+  tags:
+    - precheck
+
+- name: Gate — WSUS remediation remains disabled until activation review
   ansible.builtin.set_fact:
     mssql_precheck_gates: >-
       {{
         mssql_precheck_gates + [{
           'id': 'wsus_remediation',
           'status': 'blocked',
-          'detail': 'WSUS remediation is not enabled in this phase (resolve/precheck only); mssql_execute_patch=true cannot install via WSUS yet'
+          'detail': 'WSUS remediation is disabled (mssql_wsus_remediation_enabled=false). Resolve/precheck only until client change validation and verified WSUS product metadata are integrated and reviewed.'
         }]
       }}
   when:
     - not (patching_exception_active | default(false) | bool)
     - (mssql_patch_source | default('')) == 'wsus'
+    - mssql_execute_patch | default(false) | bool
+    - mssql_remediation_required | default(true) | bool
+    - not (mssql_wsus_remediation_enabled | default(false) | bool)
+  changed_when: false
+  tags:
+    - precheck
+
+- name: Gate — WSUS change authorization must be workflow-verified
+  ansible.builtin.set_fact:
+    mssql_precheck_gates: >-
+      {{
+        mssql_precheck_gates + [{
+          'id': 'wsus_change_auth',
+          'status': (
+            'passed'
+            if (
+              (mssql_change_validated | default(false) | bool)
+              and ((change_ticket_id | default('') | string | trim | length) > 0)
+            )
+            else 'blocked'
+          ),
+          'detail': (
+            'change validated (ticket=' ~ (change_ticket_id | default(''))
+            ~ ', source=' ~ (mssql_change_validation_source | default('') | string) ~ ')'
+            if (
+              (mssql_change_validated | default(false) | bool)
+              and ((change_ticket_id | default('') | string | trim | length) > 0)
+            )
+            else 'Missing verified change authorization (mssql_change_validated + change_ticket_id from ServiceNow/AAP workflow)'
+          )
+        }]
+      }}
+  when:
+    - not (patching_exception_active | default(false) | bool)
+    - (mssql_patch_source | default('')) == 'wsus'
+    - mssql_wsus_remediation_enabled | default(false) | bool
+    - mssql_execute_patch | default(false) | bool
+    - mssql_remediation_required | default(true) | bool
+  changed_when: false
+  tags:
+    - precheck
+
+- name: Gate — WSUS maintenance window must be active for remediation
+  ansible.builtin.set_fact:
+    mssql_precheck_gates: >-
+      {{
+        mssql_precheck_gates + [{
+          'id': 'wsus_window',
+          'status': ('passed' if (mssql_wsus_window_active | default(false) | bool) else 'blocked'),
+          'detail': (
+            'maintenance window active'
+            if (mssql_wsus_window_active | default(false) | bool)
+            else (
+              'Approved maintenance window missing, invalid, or not currently active'
+              ~ ' (start=' ~ (mssql_maintenance_window_start | default(''))
+              ~ ', end=' ~ (mssql_maintenance_window_end | default('')) ~ ')'
+            )
+          )
+        }]
+      }}
+  when:
+    - not (patching_exception_active | default(false) | bool)
+    - (mssql_patch_source | default('')) == 'wsus'
+    - mssql_wsus_remediation_enabled | default(false) | bool
     - mssql_execute_patch | default(false) | bool
     - mssql_remediation_required | default(true) | bool
   changed_when: false
@@ -532,7 +627,28 @@
           (pending_reboot | default(false) | bool)
           and (mssql_remediation_required | default(true) | bool)
         )
-        and (mssql_patch_source | default('')) == 'executable'
+        and (
+          (
+            (mssql_patch_source | default('')) == 'executable'
+          )
+          or (
+            (mssql_patch_source | default('')) == 'wsus'
+            and (mssql_wsus_remediation_enabled | default(false) | bool)
+            and (
+              (
+                not (mssql_remediation_required | default(true) | bool)
+                and (mssql_wsus_resolve_status | default('')) == 'already_compliant'
+              )
+              or (
+                (mssql_remediation_required | default(true) | bool)
+                and (mssql_wsus_resolve_status | default('')) == 'available'
+                and (mssql_change_validated | default(false) | bool)
+                and ((change_ticket_id | default('') | string | trim | length) > 0)
+                and (mssql_wsus_window_active | default(false) | bool)
+              )
+            )
+          )
+        )
       }}
   changed_when: false
   tags:

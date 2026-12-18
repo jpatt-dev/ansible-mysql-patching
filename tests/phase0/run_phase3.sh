@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export PATH="$HOME/.local/share/pipx/venvs/ansible/bin:$HOME/.local/bin:$PATH"
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+cd "$HERE"
+export ANSIBLE_ROLES_PATH="$ROOT/roles"
+export ANSIBLE_COLLECTIONS_PATH="$HERE/collections"
+export ANSIBLE_HOST_KEY_CHECKING=False
+export ANSIBLE_RETRY_FILES_ENABLED=False
+export ANSIBLE_GATHERING=explicit
+export PHASE0_STATE_DIR="$HERE/.state"
+mkdir -p .state
+WSUS3_LIMIT='h_wsus3_success,h_wsus3_reresolve_drift,h_wsus3_unexpected_install,h_wsus3_install_fail,h_wsus3_window_expired,h_wsus3_no_change_auth,h_wsus3_reboot_auth,h_wsus3_reboot_unauth,h_wsus3_postcheck_fail,h_wsus3_compliant,h_wsus3_no_exe_fallback,h_wsus3_kill_switch'
+ansible-playbook -i inventory.ini test_wsus_phase3.yml --limit "$WSUS3_LIMIT"
+echo PHASE3_OK

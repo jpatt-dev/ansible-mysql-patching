@@ -35,6 +35,19 @@ mssql_wsus_sql_major_year_map:
   "16": "2022"
   "17": "2025"
 
+# Production WSUS installation kill-switch. Keep false until:
+#   1) client ServiceNow/AAP change-validation workflow sets mssql_change_validated
+#   2) mssql_wsus_product_categories_by_major is populated with DEV-verified metadata
+#   3) Phase 3 offline + controlled DEV review complete
+# Offline Phase 3 tests may enable this explicitly; never enable in production by default.
+mssql_wsus_remediation_enabled: false
+
+# Verified change authorization contract (set by client ServiceNow/AAP workflow only).
+# Do not treat an operator survey boolean as verified approval by itself.
+# See roles/mssql_patch/docs/WSUS_PHASE3.md for the integration contract.
+mssql_change_validated: false
+mssql_change_validation_source: ""
+
 # Explicit Limit remains required while playbooks use hosts: mssql_hosts.
 # For a future hosts: all migration into a client Windows repo:
 #   - Keep patch_require_explicit_limit: true

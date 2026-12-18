@@ -479,7 +479,7 @@
         quiet: true
 
 - name: Phase 2 — missing product-category mapping fails closed
-  hosts: h_wsus_zero
+  hosts: h_wsus_no_categories
   gather_facts: false
   environment:
     PHASE0_STATE_DIR: "{{ playbook_dir }}/.state"

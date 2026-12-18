@@ -1,30 +1,71 @@
 ---
 # validate → discover → precheck → (optional remediation) → postcheck → per-host report
 
-# U4: Reject launch/workflow overrides of internal safety facts before initializing them.
-# Skip reserved-fact scan when a prior role run on this host left init residue.
-- name: Reject launch override of role entry timestamp
-  ansible.builtin.assert:
-    that:
-      - mssql_job_started_at is not defined
-    fail_msg: >-
-      Launch or upstream workflow must not set mssql_job_started_at.
-      Authorized ServiceNow/AAP workflow variables are listed in
-      roles/mssql_patch/docs/WSUS_PHASE3.md.
-  when: mssql_lifecycle_failed is not defined
-  tags:
-    - validate
-
+# Reject launch/workflow overrides of internal safety facts before initializing them.
+# The reserved-name list is code-owned (task vars literal), not defaults/extra-vars,
+# so surveys or upstream workflows cannot empty or rewrite it. Always enforce —
+# never skip when mssql_job_started_at / mssql_lifecycle_failed are already set.
 - name: Reject launch-supplied internal safety fact collisions
+  vars:
+    mssql_internal_safety_fact_names:
+      - mssql_job_started_at
+      - mssql_job_ended_at
+      - patch_status
+      - patch_attempted
+      - mssql_remediation_eligible
+      - mssql_remediation_required
+      - mssql_lifecycle_failed
+      - mssql_lifecycle_failed_phase
+      - mssql_lifecycle_phase
+      - mssql_apply_blocked
+      - mssql_apply_readiness_blocked
+      - mssql_apply_readiness_reason
+      - mssql_wsus_resolve_status
+      - mssql_wsus_resolve_reason
+      - mssql_wsus_update_id
+      - mssql_wsus_selected_update
+      - mssql_wsus_eligible_updates
+      - mssql_wsus_search_ok
+      - mssql_wsus_install_attempted
+      - mssql_wsus_install_ok
+      - mssql_wsus_installed_guids
+      - mssql_wsus_install_result_complete
+      - mssql_wsus_host_authorized
+      - mssql_wsus_window_active
+      - mssql_wsus_window_sufficient
+      - mssql_window_timestamps_valid
+      - mssql_installer_result_normalized
+      - mssql_installer_return_code
+      - mssql_patched
+      - mssql_failure_reason
+      - mssql_failure_reason_code
+      - mssql_host_result
+      - mssql_outcome
+      - mssql_discovery_status
+      - mssql_connectivity_ok
+      - mssql_initial_connectivity_ok
+      - mssql_pending_reboot_known
+      - pending_reboot
+      - reboot_required
+      - mssql_reboot_required
+      - pre_reboot_performed
+      - post_reboot_performed
+      - reboot_performed
+      - manual_followup_required
+      - precheck_status
+      - postcheck_status
+      - stage_status
+      - mssql_topology_blocked
+      - mssql_instance_scope_blocked
+      - patching_exception_active
   ansible.builtin.assert:
     that:
       - item not in query('ansible.builtin.varnames', '^' ~ (item | regex_escape) ~ '$')
     fail_msg: >-
       Launch or upstream workflow must not set internal role safety fact '{{ item }}'.
-      Authorized ServiceNow/AAP workflow variables are listed in
-      roles/mssql_patch/docs/WSUS_PHASE3.md (change validation contract).
-  loop: "{{ mssql_internal_safety_fact_names | default([]) }}"
-  when: mssql_job_started_at is not defined
+      ServiceNow/AAP may publish only verified change information and affected hosts
+      (see roles/mssql_patch/docs/WSUS_PHASE3.md).
+  loop: "{{ mssql_internal_safety_fact_names }}"
   tags:
     - validate
 

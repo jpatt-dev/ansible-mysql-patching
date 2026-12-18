@@ -97,11 +97,11 @@ fi
 echo "JOB_FAIL_GATE_OK (rc=${fail_gate_rc}, report present)"
 
 echo "===== Phase 2 WSUS resolve and source selection"
-WSUS_LIMIT='h_wsus_valid,h_wsus_windows_kb,h_wsus_wrong_major,h_wsus_wrong_branch,h_wsus_ambiguous,h_wsus_extra_unexpected,h_wsus_missing_meta,h_wsus_malformed_meta,h_wsus_search_fail,h_wsus_search_partial,h_wsus_zero,h_wsus_branch_ambiguous,h_wsus_gdr_ok,h_wsus_compliant,h_wsus_compliant_probe_fail,h_wsus_exec_blocked,h_pre_reboot_unauth,h_invalid_source,h_bad_window'
+WSUS_LIMIT='h_wsus_valid,h_wsus_windows_kb,h_wsus_wrong_major,h_wsus_wrong_branch,h_wsus_ambiguous,h_wsus_extra_unexpected,h_wsus_missing_meta,h_wsus_malformed_meta,h_wsus_search_fail,h_wsus_search_partial,h_wsus_zero,h_wsus_no_categories,h_wsus_branch_ambiguous,h_wsus_gdr_ok,h_wsus_compliant,h_wsus_compliant_probe_fail,h_wsus_exec_blocked,h_pre_reboot_unauth,h_invalid_source,h_bad_window'
 ansible-playbook -i inventory.ini test_wsus_phase2.yml --limit "$WSUS_LIMIT"
 
 echo "===== Phase 3 WSUS controlled installation"
-WSUS3_LIMIT='h_wsus3_success,h_wsus3_reresolve_drift,h_wsus3_unexpected_install,h_wsus3_install_fail,h_wsus3_window_expired,h_wsus3_window_short,h_wsus3_no_change_auth,h_wsus3_unauthorized_host,h_wsus3_reboot_auth,h_wsus3_reboot_unauth,h_wsus3_postcheck_fail,h_wsus3_compliant,h_wsus3_no_exe_fallback,h_wsus3_malformed_install,h_wsus3_installed_false,h_wsus3_gdr_ok,h_wsus3_kill_switch,h_wsus3_fact_override'
+WSUS3_LIMIT='h_wsus3_success,h_wsus3_reresolve_drift,h_wsus3_unexpected_install,h_wsus3_install_fail,h_wsus3_window_expired,h_wsus3_window_short,h_wsus3_no_change_auth,h_wsus3_unauthorized_host,h_wsus3_reboot_auth,h_wsus3_reboot_unauth,h_wsus3_postcheck_fail,h_wsus3_compliant,h_wsus3_no_exe_fallback,h_wsus3_malformed_install,h_wsus3_installed_false,h_wsus3_gdr_ok,h_wsus3_kill_switch,h_wsus3_fact_override,h_wsus3_fact_started_at,h_wsus3_fact_bypass,h_wsus3_fact_host_result'
 ansible-playbook -i inventory.ini test_wsus_phase3.yml --limit "$WSUS3_LIMIT"
 
 echo "===== Wrapper unit test note"

@@ -472,14 +472,13 @@
         quiet: true
 
 - name: Phase 3 — reject launch override of internal safety facts
-  hosts: h_wsus3_fact_override
+  hosts: h_wsus3_fact_override,h_wsus3_fact_started_at,h_wsus3_fact_bypass,h_wsus3_fact_host_result
   gather_facts: false
+  serial: 1
   environment:
     PHASE0_STATE_DIR: "{{ playbook_dir }}/.state"
     PHASE0_HOST: "{{ inventory_hostname }}"
   vars:
-    # Collides with mssql_internal_safety_fact_names; must fail before role init.
-    patch_status: success
     mssql_execute_patch: true
     mssql_patch_source: wsus
     mssql_wsus_remediation_enabled: true
@@ -490,12 +489,40 @@
     change_ticket_id: CHG0099999
     mssql_change_authorized_hosts:
       - h_wsus3_fact_override
+      - h_wsus3_fact_started_at
+      - h_wsus3_fact_bypass
+      - h_wsus3_fact_host_result
     mssql_maintenance_window_start: "2020-01-01T00:00:00Z"
     mssql_maintenance_window_end: "2099-12-31T23:59:59Z"
     mssql_wsus_product_categories_by_major:
       "16":
         - SQL Server 2022
+    # Attempt to empty a defaults-style list; code-owned literal must still enforce.
+    mssql_internal_safety_fact_names: []
   tasks:
+    - name: Inject patch_status collision
+      ansible.builtin.set_fact:
+        patch_status: success
+      when: inventory_hostname == 'h_wsus3_fact_override'
+
+    - name: Inject mssql_job_started_at collision (former bypass vector)
+      ansible.builtin.set_fact:
+        mssql_job_started_at: "2020-01-01T00:00:00Z"
+      when: inventory_hostname == 'h_wsus3_fact_started_at'
+
+    - name: Inject former skip conditions plus outcome override
+      ansible.builtin.set_fact:
+        mssql_job_started_at: "2020-01-01T00:00:00Z"
+        mssql_lifecycle_failed: true
+        patch_status: success
+      when: inventory_hostname == 'h_wsus3_fact_bypass'
+
+    - name: Inject mssql_host_result collision
+      ansible.builtin.set_fact:
+        mssql_host_result:
+          result: success
+      when: inventory_hostname == 'h_wsus3_fact_host_result'
+
     - name: Attempt role with colliding internal safety fact
       block:
         - name: Include mssql_patch (must fail closed on fact collision)
@@ -504,7 +531,7 @@
 
         - name: Fail if colliding fact was accepted
           ansible.builtin.fail:
-            msg: Role accepted launch override of internal safety fact patch_status
+            msg: Role accepted launch override of internal safety facts on {{ inventory_hostname }}
       rescue:
         - name: Assert collision was rejected before role initialization
           ansible.builtin.assert:
@@ -514,6 +541,6 @@
                   'internal role safety fact' in (ansible_failed_result | string | lower)
                   or 'must not set' in (ansible_failed_result | string | lower)
             fail_msg: >-
-              Expected internal safety-fact collision rejection, got:
-              {{ ansible_failed_result | default({}) }}
+              Expected internal safety-fact collision rejection on
+              {{ inventory_hostname }}, got: {{ ansible_failed_result | default({}) }}
             quiet: true

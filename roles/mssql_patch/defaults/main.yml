@@ -55,43 +55,10 @@ mssql_change_authorized_hosts: []
 # and before installation (UTC). Default 60 minutes.
 mssql_wsus_min_window_remaining_minutes: 60
 
-# Launch/extra-var names that collide with internal role safety facts.
-# Must not be supplied by surveys or the ServiceNow workflow.
-mssql_internal_safety_fact_names:
-  - patch_status
-  - patch_attempted
-  - mssql_remediation_eligible
-  - mssql_remediation_required
-  - mssql_lifecycle_failed
-  - mssql_lifecycle_failed_phase
-  - mssql_lifecycle_phase
-  - mssql_apply_blocked
-  - mssql_apply_readiness_blocked
-  - mssql_apply_readiness_reason
-  - mssql_wsus_resolve_status
-  - mssql_wsus_resolve_reason
-  - mssql_wsus_update_id
-  - mssql_wsus_install_attempted
-  - mssql_wsus_install_ok
-  - mssql_wsus_installed_guids
-  - mssql_installer_result_normalized
-  - mssql_installer_return_code
-  - mssql_patched
-  - mssql_failure_reason
-  - mssql_failure_reason_code
-  - precheck_status
-  - postcheck_status
-  - stage_status
-
-# Explicit Limit remains required while playbooks use hosts: mssql_hosts.
-# For a future hosts: all migration into a client Windows repo:
-#   - Keep patch_require_explicit_limit: true
-#   - Replace the mssql_hosts unsafe entry with client inventory group names that
-#     must never be selected as a Limit (for example windows_all).
-#   - Use a dedicated AAP inventory whose membership is only approved MSSQL hosts,
-#     so hosts: all still cannot reach non-SQL systems outside that inventory.
-#   - Do not weaken Limit validation; inventory membership is an additional control,
-#     not a replacement for an explicit Limit.
+# Targeting: reference playbooks keep hosts: mssql_hosts.
+# Require an explicit AAP Limit that is never all / * / mssql_hosts.
+# Run only against a dedicated inventory whose membership is approved MSSQL hosts.
+# See roles/mssql_patch/docs/WSUS_PHASE3.md (inventory boundary).
 patch_require_explicit_limit: true
 patch_unsafe_targets:
   - all

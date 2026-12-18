@@ -1,6 +1,19 @@
 ---
 # Limit safety, inventory exception, validate runtime patch inputs, build mssql_patch_definition
 
+- name: Validate mssql_change_authorized_hosts shape when supplied
+  ansible.builtin.assert:
+    that:
+      - mssql_change_authorized_hosts is sequence
+      - mssql_change_authorized_hosts is not string
+      - mssql_change_authorized_hosts is not mapping
+    fail_msg: >-
+      mssql_change_authorized_hosts must be a YAML/JSON list of inventory hostnames
+      from verified ServiceNow affected CIs (got type-incompatible value).
+  when: mssql_change_authorized_hosts is defined
+  tags:
+    - validate
+
 - name: Derive inventory patch exemption
   ansible.builtin.set_fact:
     patching_exception_active: "{{ patching_exception_enabled | default(false) | bool }}"

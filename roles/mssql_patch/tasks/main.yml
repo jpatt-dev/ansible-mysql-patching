@@ -1,6 +1,33 @@
 ---
 # validate → discover → precheck → (optional remediation) → postcheck → per-host report
 
+# U4: Reject launch/workflow overrides of internal safety facts before initializing them.
+# Skip reserved-fact scan when a prior role run on this host left init residue.
+- name: Reject launch override of role entry timestamp
+  ansible.builtin.assert:
+    that:
+      - mssql_job_started_at is not defined
+    fail_msg: >-
+      Launch or upstream workflow must not set mssql_job_started_at.
+      Authorized ServiceNow/AAP workflow variables are listed in
+      roles/mssql_patch/docs/WSUS_PHASE3.md.
+  when: mssql_lifecycle_failed is not defined
+  tags:
+    - validate
+
+- name: Reject launch-supplied internal safety fact collisions
+  ansible.builtin.assert:
+    that:
+      - item not in query('ansible.builtin.varnames', '^' ~ (item | regex_escape) ~ '$')
+    fail_msg: >-
+      Launch or upstream workflow must not set internal role safety fact '{{ item }}'.
+      Authorized ServiceNow/AAP workflow variables are listed in
+      roles/mssql_patch/docs/WSUS_PHASE3.md (change validation contract).
+  loop: "{{ mssql_internal_safety_fact_names | default([]) }}"
+  when: mssql_job_started_at is not defined
+  tags:
+    - validate
+
 - name: Capture job start timestamp
   ansible.builtin.set_fact:
     mssql_job_started_at: "{{ now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ') }}"

@@ -563,6 +563,54 @@
   tags:
     - precheck
 
+- name: Derive whether this host is on the verified affected-CI list
+  ansible.builtin.set_fact:
+    mssql_wsus_host_authorized: >-
+      {{
+        (mssql_change_authorized_hosts is sequence)
+        and (mssql_change_authorized_hosts is not string)
+        and (mssql_change_authorized_hosts is not mapping)
+        and ((mssql_change_authorized_hosts | list | length) > 0)
+        and (
+          (inventory_hostname | string)
+          in (mssql_change_authorized_hosts | map('string') | map('trim') | list)
+        )
+      }}
+  when:
+    - not (patching_exception_active | default(false) | bool)
+    - (mssql_patch_source | default('')) == 'wsus'
+    - mssql_wsus_remediation_enabled | default(false) | bool
+  changed_when: false
+  tags:
+    - precheck
+
+- name: Gate — WSUS host must appear on verified affected-CI authorization list
+  ansible.builtin.set_fact:
+    mssql_precheck_gates: >-
+      {{
+        mssql_precheck_gates + [{
+          'id': 'wsus_authorized_host',
+          'status': ('passed' if (mssql_wsus_host_authorized | default(false) | bool) else 'blocked'),
+          'detail': (
+            'host present in mssql_change_authorized_hosts'
+            if (mssql_wsus_host_authorized | default(false) | bool)
+            else (
+              'Host ' ~ inventory_hostname
+              ~ ' missing from mssql_change_authorized_hosts (empty/malformed lists fail closed)'
+            )
+          )
+        }]
+      }}
+  when:
+    - not (patching_exception_active | default(false) | bool)
+    - (mssql_patch_source | default('')) == 'wsus'
+    - mssql_wsus_remediation_enabled | default(false) | bool
+    - mssql_execute_patch | default(false) | bool
+    - mssql_remediation_required | default(true) | bool
+  changed_when: false
+  tags:
+    - precheck
+
 - name: Gate — WSUS maintenance window must be active for remediation
   ansible.builtin.set_fact:
     mssql_precheck_gates: >-
@@ -644,6 +692,7 @@
                 and (mssql_wsus_resolve_status | default('')) == 'available'
                 and (mssql_change_validated | default(false) | bool)
                 and ((change_ticket_id | default('') | string | trim | length) > 0)
+                and (mssql_wsus_host_authorized | default(false) | bool)
                 and (mssql_wsus_window_active | default(false) | bool)
               )
             )

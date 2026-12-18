@@ -21,8 +21,26 @@
     mssql_change_validated: true
     mssql_change_validation_source: phase3_offline_mock
     change_ticket_id: CHG0099999
+    mssql_change_authorized_hosts:
+      - h_wsus3_success
+      - h_wsus3_reresolve_drift
+      - h_wsus3_unexpected_install
+      - h_wsus3_install_fail
+      - h_wsus3_window_expired
+      - h_wsus3_window_short
+      - h_wsus3_no_change_auth
+      - h_wsus3_reboot_auth
+      - h_wsus3_reboot_unauth
+      - h_wsus3_postcheck_fail
+      - h_wsus3_compliant
+      - h_wsus3_no_exe_fallback
+      - h_wsus3_malformed_install
+      - h_wsus3_installed_false
+      - h_wsus3_gdr_ok
+      - h_wsus3_kill_switch
     mssql_maintenance_window_start: "2020-01-01T00:00:00Z"
     mssql_maintenance_window_end: "2099-12-31T23:59:59Z"
+    mssql_wsus_min_window_remaining_minutes: 60
     mssql_reboot_authorized: true
     mssql_wsus_product_categories_by_major:
       "16":
@@ -57,7 +75,17 @@
         build_after: "16.0.4135.4"
         pending_reboot: false
         wsus_default_update: true
+      h_wsus3_window_short:
+        build_before: "16.0.4125.3"
+        build_after: "16.0.4135.4"
+        pending_reboot: false
+        wsus_default_update: true
       h_wsus3_no_change_auth:
+        build_before: "16.0.4125.3"
+        build_after: "16.0.4135.4"
+        pending_reboot: false
+        wsus_default_update: true
+      h_wsus3_unauthorized_host:
         build_before: "16.0.4125.3"
         build_after: "16.0.4135.4"
         pending_reboot: false
@@ -89,6 +117,28 @@
         build_after: "16.0.4135.4"
         pending_reboot: false
         wsus_default_update: true
+      h_wsus3_malformed_install:
+        build_before: "16.0.4125.3"
+        build_after: "16.0.4135.4"
+        pending_reboot: false
+        wsus_default_update: true
+        wsus_install_omit_result_fields: true
+      h_wsus3_installed_false:
+        build_before: "16.0.4125.3"
+        build_after: "16.0.4135.4"
+        pending_reboot: false
+        wsus_default_update: true
+        wsus_install_installed_false: true
+      h_wsus3_gdr_ok:
+        build_before: "16.0.4125.3"
+        build_after: "16.0.4135.4"
+        pending_reboot: false
+        wsus_updates:
+          - id: gdr11111-1111-1111-1111-111111111111
+            title: "Security Update for SQL Server 2022 GDR (KB5041321)"
+            kb: ["5041321"]
+            categories: ["SQL Server 2022"]
+            installed: false
   pre_tasks:
     - name: Skip hosts not in the Phase 3 WSUS scenario matrix
       ansible.builtin.meta: end_host
@@ -107,6 +157,13 @@
         mssql_maintenance_window_end: "2020-01-02T00:00:00Z"
       when: inventory_hostname == 'h_wsus3_window_expired'
 
+    - name: Force active window with insufficient remaining duration after final resolve
+      ansible.builtin.set_fact:
+        mssql_maintenance_window_start: "2020-01-01T00:00:00Z"
+        mssql_maintenance_window_end: >-
+          {{ lookup('ansible.builtin.pipe', 'date -u -d "+30 minutes" +%Y-%m-%dT%H:%M:%SZ') }}
+      when: inventory_hostname == 'h_wsus3_window_short'
+
     - name: Force missing change authorization
       ansible.builtin.set_fact:
         mssql_change_validated: false
@@ -118,6 +175,11 @@
       ansible.builtin.set_fact:
         mssql_reboot_authorized: false
       when: inventory_hostname == 'h_wsus3_reboot_unauth'
+
+    - name: Request GDR servicing branch for plain-GDR install path
+      ansible.builtin.set_fact:
+        mssql_servicing_branch: GDR
+      when: inventory_hostname == 'h_wsus3_gdr_ok'
 
     - name: Write scenario
       ansible.builtin.copy:
@@ -290,6 +352,63 @@
         quiet: true
       when: inventory_hostname == 'h_wsus3_no_exe_fallback'
 
+    - name: Assert insufficient remaining window after final resolve blocks install
+      ansible.builtin.assert:
+        that:
+          - not (mssql_wsus_install_attempted | default(false) | bool)
+          - patch_status == 'blocked'
+          - mssql_host_result.result == 'blocked'
+          - "'less than' in (mssql_apply_readiness_reason | default('') | lower)
+             or 'remaining' in (mssql_apply_readiness_reason | default('') | lower)"
+        quiet: true
+      when: inventory_hostname == 'h_wsus3_window_short'
+
+    - name: Assert unauthorized host is blocked before install
+      ansible.builtin.assert:
+        that:
+          - not (mssql_wsus_install_attempted | default(false) | bool)
+          - not (mssql_remediation_eligible | default(false) | bool)
+          - precheck_status == 'blocked'
+          - mssql_host_result.result == 'blocked'
+          - "'authorized' in (mssql_precheck_gates | map(attribute='detail') | join(' ') | lower)
+             or not (mssql_wsus_host_authorized | default(false) | bool)"
+        quiet: true
+      when: inventory_hostname == 'h_wsus3_unauthorized_host'
+
+    - name: Assert malformed install result fails closed
+      ansible.builtin.assert:
+        that:
+          - mssql_wsus_install_attempted | default(false) | bool
+          - patch_status == 'failed'
+          - mssql_host_result.result == 'failed'
+          - mssql_installer_result_normalized == 'failed'
+          - "'malformed' in (mssql_failure_reason | default('') | lower)
+             or 'malformed' in (mssql_apply_readiness_reason | default('') | lower)"
+        quiet: true
+      when: inventory_hostname == 'h_wsus3_malformed_install'
+
+    - name: Assert installed=false on selected update fails closed
+      ansible.builtin.assert:
+        that:
+          - mssql_wsus_install_attempted | default(false) | bool
+          - patch_status == 'failed'
+          - mssql_host_result.result == 'failed'
+          - "'installed=true' in (mssql_apply_readiness_reason | default('') | lower)
+             or 'installed=true' in (mssql_failure_reason | default('') | lower)"
+        quiet: true
+      when: inventory_hostname == 'h_wsus3_installed_false'
+
+    - name: Assert plain GDR update installs on GDR servicing branch
+      ansible.builtin.assert:
+        that:
+          - mssql_servicing_branch == 'GDR'
+          - mssql_wsus_install_attempted | default(false) | bool
+          - mssql_wsus_install_ok | default(false) | bool
+          - patch_status == 'success'
+          - "'GDR' in (mssql_wsus_update_title | default(''))"
+        quiet: true
+      when: inventory_hostname == 'h_wsus3_gdr_ok'
+
 - name: Phase 3 — production kill-switch still blocks WSUS install by default
   hosts: h_wsus3_kill_switch
   gather_facts: false
@@ -306,6 +425,8 @@
     mssql_installer_source_location: ""
     mssql_change_validated: true
     change_ticket_id: CHG0099999
+    mssql_change_authorized_hosts:
+      - h_wsus3_kill_switch
     mssql_maintenance_window_start: "2020-01-01T00:00:00Z"
     mssql_maintenance_window_end: "2099-12-31T23:59:59Z"
     mssql_wsus_product_categories_by_major:
@@ -349,3 +470,50 @@
           - precheck_status == 'blocked'
           - mssql_host_result.result == 'blocked'
         quiet: true
+
+- name: Phase 3 — reject launch override of internal safety facts
+  hosts: h_wsus3_fact_override
+  gather_facts: false
+  environment:
+    PHASE0_STATE_DIR: "{{ playbook_dir }}/.state"
+    PHASE0_HOST: "{{ inventory_hostname }}"
+  vars:
+    # Collides with mssql_internal_safety_fact_names; must fail before role init.
+    patch_status: success
+    mssql_execute_patch: true
+    mssql_patch_source: wsus
+    mssql_wsus_remediation_enabled: true
+    mssql_installer_filename: ""
+    mssql_installer_sha256: ""
+    mssql_installer_source_location: ""
+    mssql_change_validated: true
+    change_ticket_id: CHG0099999
+    mssql_change_authorized_hosts:
+      - h_wsus3_fact_override
+    mssql_maintenance_window_start: "2020-01-01T00:00:00Z"
+    mssql_maintenance_window_end: "2099-12-31T23:59:59Z"
+    mssql_wsus_product_categories_by_major:
+      "16":
+        - SQL Server 2022
+  tasks:
+    - name: Attempt role with colliding internal safety fact
+      block:
+        - name: Include mssql_patch (must fail closed on fact collision)
+          ansible.builtin.include_role:
+            name: mssql_patch
+
+        - name: Fail if colliding fact was accepted
+          ansible.builtin.fail:
+            msg: Role accepted launch override of internal safety fact patch_status
+      rescue:
+        - name: Assert collision was rejected before role initialization
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_result is defined
+              - >
+                  'internal role safety fact' in (ansible_failed_result | string | lower)
+                  or 'must not set' in (ansible_failed_result | string | lower)
+            fail_msg: >-
+              Expected internal safety-fact collision rejection, got:
+              {{ ansible_failed_result | default({}) }}
+            quiet: true

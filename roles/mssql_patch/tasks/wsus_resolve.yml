@@ -222,6 +222,9 @@
     mssql_wsus_item: "{{ mssql_wsus_module_update_items | first }}"
     mssql_wsus_guid: "{{ mssql_wsus_item.key | default('') | string | trim }}"
     mssql_wsus_value: "{{ mssql_wsus_item.value | default({}) }}"
+    # YAML single-quoted so \b is a regex word boundary, not a Jinja backspace.
+    mssql_wsus_cu_num_pattern: '\bcu[0-9]+\b'
+    mssql_wsus_gdr_pattern: '\bgdr\b'
   tags:
     - precheck
     - wsus
@@ -310,10 +313,10 @@
         mssql_wsus_cu_signal: >-
           {{
             ('cumulative update' in mssql_wsus_title_l)
-            or (mssql_wsus_title_l is match('.*\\bcu[0-9]+\\b.*'))
+            or (mssql_wsus_title_l is search(mssql_wsus_cu_num_pattern))
             or ('(cu' in mssql_wsus_title_l)
           }}
-        mssql_wsus_gdr_signal: "{{ mssql_wsus_title_l is match('.*\\bgdr\\b.*') }}"
+        mssql_wsus_gdr_signal: "{{ mssql_wsus_title_l is search(mssql_wsus_gdr_pattern) }}"
       when: mssql_wsus_resolve_status == 'pending'
       changed_when: false
 

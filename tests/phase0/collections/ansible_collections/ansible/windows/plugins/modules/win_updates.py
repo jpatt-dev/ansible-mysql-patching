@@ -226,11 +226,24 @@ def run_module():
 
     failed_count = int(scen.get('wsus_install_failed_count', 0))
     reboot_required = bool(scen.get('wsus_install_reboot_required', False))
+
+    if scen.get('wsus_install_installed_false'):
+        for guid in list(installed.keys()):
+            installed[guid] = dict(installed[guid], installed=False)
+
     mark_installed(hostname, 0 if failed_count == 0 else 1)
     write_json(hostname, 'wsus_installed', {
         'guids': list(installed.keys()),
         'reboot_required': reboot_required,
     })
+
+    if scen.get('wsus_install_omit_result_fields'):
+        # Malformed success-shaped payload missing required typed fields.
+        module.exit_json(
+            changed=len(installed) > 0,
+            updates=installed,
+            filtered_updates={},
+        )
 
     module.exit_json(
         changed=len(installed) > 0,

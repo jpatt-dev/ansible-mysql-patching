@@ -47,6 +47,41 @@ mssql_wsus_remediation_enabled: false
 # See roles/mssql_patch/docs/WSUS_PHASE3.md for the integration contract.
 mssql_change_validated: false
 mssql_change_validation_source: ""
+# Non-empty list of inventory hostnames from verified ServiceNow affected CIs.
+# Empty or malformed lists fail closed when WSUS remediation is enabled.
+mssql_change_authorized_hosts: []
+
+# Minimum remaining maintenance window required after final WSUS re-resolve
+# and before installation (UTC). Default 60 minutes.
+mssql_wsus_min_window_remaining_minutes: 60
+
+# Launch/extra-var names that collide with internal role safety facts.
+# Must not be supplied by surveys or the ServiceNow workflow.
+mssql_internal_safety_fact_names:
+  - patch_status
+  - patch_attempted
+  - mssql_remediation_eligible
+  - mssql_remediation_required
+  - mssql_lifecycle_failed
+  - mssql_lifecycle_failed_phase
+  - mssql_lifecycle_phase
+  - mssql_apply_blocked
+  - mssql_apply_readiness_blocked
+  - mssql_apply_readiness_reason
+  - mssql_wsus_resolve_status
+  - mssql_wsus_resolve_reason
+  - mssql_wsus_update_id
+  - mssql_wsus_install_attempted
+  - mssql_wsus_install_ok
+  - mssql_wsus_installed_guids
+  - mssql_installer_result_normalized
+  - mssql_installer_return_code
+  - mssql_patched
+  - mssql_failure_reason
+  - mssql_failure_reason_code
+  - precheck_status
+  - postcheck_status
+  - stage_status
 
 # Explicit Limit remains required while playbooks use hosts: mssql_hosts.
 # For a future hosts: all migration into a client Windows repo:

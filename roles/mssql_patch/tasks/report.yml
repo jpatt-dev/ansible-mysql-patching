@@ -50,6 +50,13 @@
         and (mssql_connectivity_ok | default(false) | bool)
         and ((mssql_post_instance_results | default([]) | length) > 0)
         and ((postcheck_status | default('')) == 'ok')
+        and not (manual_followup_required | default(false) | bool)
+        and ((mssql_postcheck_missing_instances | default([]) | length) == 0)
+        and ((mssql_postcheck_probe_failed_instances | default([]) | length) == 0)
+        and not (mssql_postcheck_db_malformed | default(false) | bool)
+        and not (mssql_postcheck_db_query_failed | default(false) | bool)
+        and ((mssql_build_regressed | default([]) | length) == 0)
+        and ((mssql_build_progression_missing_majors | default([]) | length) == 0)
       }}
   changed_when: false
   tags:
@@ -97,7 +104,7 @@
       {%- elif not (mssql_connectivity_ok | default(false) | bool) -%}
       {%- set o = ['failed', 'UNREACHABLE', 'WinRM connectivity lost before final validation'] -%}
       {%- elif post == 'failed' -%}
-      {%- set o = ['failed', 'POSTCHECK_FAILED', 'Postcheck failed (service or database validation)'] -%}
+      {%- set o = ['failed', 'POSTCHECK_FAILED', 'Postcheck failed (instance, probe, service, database, or build validation)'] -%}
       {%- elif pstat in ['success', 'reboot_required'] and (patch_attempted | default(false) | bool) -%}
       {%- if post == 'ok'
             and (mssql_patched | bool)
@@ -107,6 +114,9 @@
       {%- set o = ['success', 'PATCH_SUCCESS', 'SQL WSUS updates applied and final health validation passed'] -%}
       {%- elif pstat == 'reboot_required' and not (post_reboot_performed | default(false) | bool) -%}
       {%- set o = ['degraded', 'POSTCHECK_DEGRADED', 'Updates applied; required reboot not performed'] -%}
+      {%- elif post == 'degraded'
+            or ((mssql_build_progression_missing_majors | default([]) | length) > 0) -%}
+      {%- set o = ['degraded', 'POSTCHECK_DEGRADED', 'Updates applied; follow-up required (unchanged builds for updated SQL major(s), pending reboot, or manual attention)'] -%}
       {%- else -%}
       {%- set o = ['degraded', 'POSTCHECK_DEGRADED', 'Updates applied; follow-up required (pending reboot or manual attention)'] -%}
       {%- endif -%}
@@ -161,15 +171,23 @@
       post_instance_results: "{{ mssql_post_instance_results | default([]) }}"
       selected_kbs: "{{ mssql_wsus_selected_kbs | default([]) }}"
       selected_guids: "{{ mssql_wsus_selected_guids | default([]) }}"
+      selected_majors: "{{ mssql_wsus_selected_majors | default([]) }}"
       selected_updates: "{{ mssql_wsus_selected_updates | default([]) }}"
       wsus_resolve_status: "{{ mssql_wsus_resolve_status | default('n/a') }}"
       wsus_resolve_reason: "{{ mssql_wsus_resolve_reason | default('') }}"
       wsus_categories: "{{ mssql_wsus_categories_effective | default([]) }}"
       wsus_accept_list: "{{ mssql_wsus_accept_list | default([]) }}"
+      wsus_major_context: "{{ mssql_wsus_major_context | default([]) }}"
       wsus_install_attempted: "{{ mssql_wsus_install_attempted | default(false) | bool }}"
       wsus_install_ok: "{{ mssql_wsus_install_ok | default(false) | bool }}"
       wsus_installed_guids: "{{ mssql_wsus_installed_guids | default([]) }}"
       wsus_remediation_enabled: "{{ mssql_wsus_remediation_enabled | default(false) | bool }}"
+      build_progressed: "{{ mssql_build_progressed | default([]) }}"
+      build_unchanged: "{{ mssql_build_unchanged | default([]) }}"
+      build_regressed: "{{ mssql_build_regressed | default([]) }}"
+      build_progression_missing_majors: "{{ mssql_build_progression_missing_majors | default([]) }}"
+      postcheck_missing_instances: "{{ mssql_postcheck_missing_instances | default([]) }}"
+      postcheck_probe_failed_instances: "{{ mssql_postcheck_probe_failed_instances | default([]) }}"
       change_validated: "{{ mssql_change_validated | default(false) | bool }}"
       change_validation_source: "{{ mssql_change_validation_source | default('') }}"
       failure_reason: "{{ mssql_failure_reason | default(mssql_apply_readiness_reason | default('')) }}"

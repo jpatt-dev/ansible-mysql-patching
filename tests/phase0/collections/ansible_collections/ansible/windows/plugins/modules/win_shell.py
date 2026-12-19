@@ -37,7 +37,7 @@ def pending_payload(hostname, scen):
     return {'ok': True, 'pending_reboot': want, 'reasons': reasons}, None
 
 
-def registry_payload(scen):
+def registry_payload(hostname, scen):
     instances = scen.get('instances') or [{
         'instance_id': 'MSSQL16.MSSQLSERVER',
         'instance_name': 'MSSQLSERVER',
@@ -47,6 +47,9 @@ def registry_payload(scen):
         'registry_version': scen.get('registry_version', scen.get('build_before', '16.0.4125.3')),
         'edition': 'Enterprise Edition',
     }]
+    if is_installed(hostname) and scen.get('hide_instance_after_install'):
+        hide = str(scen.get('hide_instance_after_install'))
+        instances = [i for i in instances if str(i.get('instance_name')) != hide]
     return {'instances': instances, 'error': None}
 
 
@@ -81,6 +84,12 @@ def serverproperty_payload(hostname, scen, instance_name='MSSQLSERVER'):
             'ok': False,
             'error': 'SQL instance service not running: ' + str(service_state),
             'service_state': str(service_state),
+        }
+    if is_installed(hostname) and scen.get('postcheck_probe_fail'):
+        return {
+            'ok': False,
+            'error': scen.get('postcheck_probe_error', 'mock post-patch SERVERPROPERTY probe failure'),
+            'service_state': 'Running',
         }
     if cfg.get('probe_fail', scen.get('probe_fail')):
         return {
@@ -150,7 +159,7 @@ def run_module():
         else:
             stdout = json.dumps(payload, separators=(',', ':'))
     elif 'Instance Names\\SQL' in script or 'Instance Names\\\\SQL' in script:
-        stdout = json.dumps(registry_payload(scen), separators=(',', ':'))
+        stdout = json.dumps(registry_payload(hostname, scen), separators=(',', ':'))
     elif 'SERVERPROPERTY' in script or 'ProductVersion' in script:
         instance_name = extract_instance_name(script)
         stdout = json.dumps(
@@ -167,7 +176,12 @@ def run_module():
             'os_build': '20348.1',
         }, separators=(',', ':'))
     elif 'sys.databases' in script or 'unexpected_count' in script or 'state_desc' in script:
-        stdout = json.dumps({'ok': True, 'unexpected_count': 0, 'exit_code': 0}, separators=(',', ':'))
+        if scen.get('db_validation_malformed'):
+            stdout = 'NOT_JSON_DB_VALIDATION'
+        elif scen.get('db_validation_fail'):
+            stdout = json.dumps({'ok': False, 'unexpected_count': 0, 'exit_code': 1}, separators=(',', ':'))
+        else:
+            stdout = json.dumps({'ok': True, 'unexpected_count': 0, 'exit_code': 0}, separators=(',', ':'))
     else:
         stdout = json.dumps({'ok': True, 'mock': True, 'unmatched': True}, separators=(',', ':'))
 

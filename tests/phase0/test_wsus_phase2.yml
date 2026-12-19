@@ -128,9 +128,31 @@
         build_before: "16.0.4125.3"
         build_after: "16.0.4135.4"
         pending_reboot: false
+        servicing_branch: GDR
         wsus_updates:
           - id: gdr00000-0000-0000-0000-000000000001
             title: "Security Update for SQL Server 2022 GDR (KB5041321)"
+            kb: ["5041321"]
+            categories: ["SQL Server 2022"]
+            installed: false
+      h_wsus_branch_transition:
+        build_before: "16.0.4125.3"
+        build_after: "16.0.4135.4"
+        pending_reboot: false
+        servicing_branch: CU
+        wsus_updates:
+          - id: branch-x-1111-1111-111111111111
+            title: "Security Update for SQL Server 2022 GDR (KB5041321)"
+            kb: ["5041321"]
+            categories: ["SQL Server 2022"]
+            installed: false
+      h_wsus_cat_title_mismatch:
+        build_before: "16.0.4125.3"
+        build_after: "16.0.4135.4"
+        pending_reboot: false
+        wsus_updates:
+          - id: mismatch-1111-1111-111111111111
+            title: "Cumulative Update 15 for SQL Server 2019 (KB5041321)"
             kb: ["5041321"]
             categories: ["SQL Server 2022"]
             installed: false
@@ -282,25 +304,25 @@
         quiet: true
       when: inventory_hostname == 'h_wsus_valid'
 
-    - name: Assert multiple verified SQL updates are accepted
+    - name: Assert multiple updates for the same SQL major are ambiguous
       ansible.builtin.assert:
         that:
-          - mssql_wsus_resolve_status == 'available'
-          - (mssql_wsus_selected_guids | length) == 2
-          - (mssql_wsus_selected_kbs | length) == 2
-          - (mssql_wsus_accept_list | length) == 4
-          - mssql_host_result.reason_code == 'PRECHECK_READY'
+          - mssql_wsus_resolve_status == 'ambiguous'
+          - precheck_status == 'blocked'
+          - (mssql_wsus_selected_guids | default([]) | length) == 0
+          - (mssql_wsus_accept_list | default([]) | length) == 0
         quiet: true
       when: inventory_hostname == 'h_wsus_multi'
 
-    - name: Assert mixed SQL majors resolve both updates
+    - name: Assert mixed SQL majors resolve one update per major
       ansible.builtin.assert:
         that:
           - mssql_wsus_resolve_status == 'available'
           - (mssql_wsus_host_majors | length) == 2
           - (mssql_wsus_selected_guids | length) == 2
-          - "'15' in (mssql_wsus_host_majors | map('string') | list)"
-          - "'16' in (mssql_wsus_host_majors | map('string') | list)"
+          - (mssql_wsus_selected_majors | length) == 2
+          - "'15' in (mssql_wsus_selected_majors | map('string') | list)"
+          - "'16' in (mssql_wsus_selected_majors | map('string') | list)"
           - (mssql_instances_targeted | length) == 2
         quiet: true
       when: inventory_hostname == 'h_wsus_mixed'
@@ -330,6 +352,28 @@
           - precheck_status in ['blocked', 'failed']
         quiet: true
       when: inventory_hostname == 'h_wsus_wrong_major'
+
+    - name: Assert mismatched category and title major fails closed
+      ansible.builtin.assert:
+        that:
+          - mssql_wsus_resolve_status == 'failed'
+          - >
+              (mssql_wsus_rejected_updates | default([])
+               | selectattr('reason', 'equalto', 'category_title_major_mismatch')
+               | list | length) > 0
+        quiet: true
+      when: inventory_hostname == 'h_wsus_cat_title_mismatch'
+
+    - name: Assert unintended CU/GDR branch transition fails closed
+      ansible.builtin.assert:
+        that:
+          - mssql_wsus_resolve_status == 'failed'
+          - >
+              (mssql_wsus_rejected_updates | default([])
+               | selectattr('reason', 'equalto', 'branch_transition')
+               | list | length) > 0
+        quiet: true
+      when: inventory_hostname == 'h_wsus_branch_transition'
 
     - name: Assert title without CU/GDR branch signal is rejected
       ansible.builtin.assert:

@@ -29,6 +29,11 @@
       - h_wsus3_reboot_auth
       - h_wsus3_reboot_unauth
       - h_wsus3_postcheck_fail
+      - h_wsus3_probe_fail
+      - h_wsus3_missing_instance
+      - h_wsus3_db_malformed
+      - h_wsus3_build_unchanged
+      - h_wsus3_build_regressed
       - h_wsus3_none
       - h_wsus3_malformed_install
       - h_wsus3_installed_false
@@ -153,6 +158,34 @@
         pending_reboot: false
         wsus_default_update: true
         postcheck_fail: true
+      h_wsus3_probe_fail:
+        build_before: "16.0.4125.3"
+        build_after: "16.0.4135.4"
+        pending_reboot: false
+        wsus_default_update: true
+        postcheck_probe_fail: true
+      h_wsus3_missing_instance:
+        build_before: "16.0.4125.3"
+        build_after: "16.0.4135.4"
+        pending_reboot: false
+        wsus_default_update: true
+        hide_instance_after_install: MSSQLSERVER
+      h_wsus3_db_malformed:
+        build_before: "16.0.4125.3"
+        build_after: "16.0.4135.4"
+        pending_reboot: false
+        wsus_default_update: true
+        db_validation_malformed: true
+      h_wsus3_build_unchanged:
+        build_before: "16.0.4125.3"
+        build_after: "16.0.4125.3"
+        pending_reboot: false
+        wsus_default_update: true
+      h_wsus3_build_regressed:
+        build_before: "16.0.4135.4"
+        build_after: "16.0.4125.3"
+        pending_reboot: false
+        wsus_default_update: true
       h_wsus3_none:
         build_before: "16.0.4135.4"
         build_after: "16.0.4135.4"
@@ -174,6 +207,7 @@
         build_before: "16.0.4125.3"
         build_after: "16.0.4135.4"
         pending_reboot: false
+        servicing_branch: GDR
         wsus_updates:
           - id: gdr11111-1111-1111-1111-111111111111
             title: "Security Update for SQL Server 2022 GDR (KB5041321)"
@@ -280,15 +314,13 @@
         quiet: true
       when: inventory_hostname == 'h_wsus3_success'
 
-    - name: Assert multi-update install succeeds with exact set
+    - name: Assert same-major multi-update is ambiguous and does not install
       ansible.builtin.assert:
         that:
-          - mssql_wsus_install_ok | default(false) | bool
-          - (mssql_wsus_preinstall_guids | length) == 2
-          - (mssql_wsus_installed_guids | length) == 2
-          - mssql_wsus_installed_guids == mssql_wsus_preinstall_guids
-          - mssql_host_result.result == 'success'
-          - (mssql_host_result.selected_kbs | length) == 2
+          - mssql_wsus_resolve_status == 'ambiguous'
+          - not (mssql_wsus_install_attempted | default(false) | bool)
+          - not (mssql_remediation_eligible | default(false) | bool)
+          - mssql_host_result.result == 'blocked'
         quiet: true
       when: inventory_hostname == 'h_wsus3_multi'
 
@@ -383,6 +415,59 @@
         quiet: true
       when: inventory_hostname == 'h_wsus3_postcheck_fail'
 
+    - name: Assert failed post-patch SQL probe fails closed
+      ansible.builtin.assert:
+        that:
+          - mssql_wsus_install_ok | default(false) | bool
+          - postcheck_status == 'failed'
+          - (mssql_postcheck_probe_failed_instances | length) > 0
+          - mssql_host_result.result == 'failed'
+          - mssql_host_result.reason_code == 'POSTCHECK_FAILED'
+        quiet: true
+      when: inventory_hostname == 'h_wsus3_probe_fail'
+
+    - name: Assert missing instance after install fails closed
+      ansible.builtin.assert:
+        that:
+          - mssql_wsus_install_ok | default(false) | bool
+          - postcheck_status == 'failed'
+          - (mssql_postcheck_missing_instances | length) > 0
+          - mssql_host_result.result == 'failed'
+        quiet: true
+      when: inventory_hostname == 'h_wsus3_missing_instance'
+
+    - name: Assert malformed database health results fail closed
+      ansible.builtin.assert:
+        that:
+          - mssql_wsus_install_ok | default(false) | bool
+          - postcheck_status == 'failed'
+          - mssql_postcheck_db_malformed | bool
+          - mssql_host_result.result == 'failed'
+        quiet: true
+      when: inventory_hostname == 'h_wsus3_db_malformed'
+
+    - name: Assert unchanged builds after install are degraded follow-up
+      ansible.builtin.assert:
+        that:
+          - mssql_wsus_install_ok | default(false) | bool
+          - postcheck_status == 'degraded'
+          - (mssql_build_unchanged | length) > 0
+          - (mssql_build_progression_missing_majors | length) > 0
+          - mssql_host_result.result == 'degraded'
+          - mssql_host_result.reason_code != 'PATCH_SUCCESS'
+        quiet: true
+      when: inventory_hostname == 'h_wsus3_build_unchanged'
+
+    - name: Assert build regression fails closed
+      ansible.builtin.assert:
+        that:
+          - mssql_wsus_install_ok | default(false) | bool
+          - postcheck_status == 'failed'
+          - (mssql_build_regressed | length) > 0
+          - mssql_host_result.result == 'failed'
+        quiet: true
+      when: inventory_hostname == 'h_wsus3_build_regressed'
+
     - name: Assert none_applicable does not install
       ansible.builtin.assert:
         that:
@@ -438,13 +523,15 @@
         quiet: true
       when: inventory_hostname == 'h_wsus3_installed_false'
 
-    - name: Assert plain GDR update installs
+    - name: Assert plain GDR update installs on GDR host branch
       ansible.builtin.assert:
         that:
           - mssql_wsus_install_attempted | default(false) | bool
           - mssql_wsus_install_ok | default(false) | bool
           - patch_status == 'success'
+          - mssql_host_result.result == 'success'
           - (mssql_wsus_selected_updates | map(attribute='title') | join(' ')) is search('GDR')
+          - (mssql_build_progressed | length) > 0
         quiet: true
       when: inventory_hostname == 'h_wsus3_gdr_ok'
 

@@ -21,8 +21,19 @@
       - mssql_wsus_resolve_reason
       - mssql_wsus_selected_updates
       - mssql_wsus_selected_guids
+      - mssql_wsus_selected_kbs
+      - mssql_wsus_selected_majors
       - mssql_wsus_accept_list
       - mssql_wsus_eligible_updates
+      - mssql_wsus_verified_updates
+      - mssql_wsus_rejected_updates
+      - mssql_wsus_host_majors
+      - mssql_wsus_categories_effective
+      - mssql_wsus_categories_by_major
+      - mssql_wsus_year_by_major
+      - mssql_wsus_branch_by_major
+      - mssql_wsus_branch_status_by_major
+      - mssql_wsus_major_context
       - mssql_wsus_search_ok
       - mssql_wsus_install_attempted
       - mssql_wsus_install_ok
@@ -32,6 +43,17 @@
       - mssql_wsus_window_active
       - mssql_wsus_window_sufficient
       - mssql_window_timestamps_valid
+      - mssql_pre_instances_expected
+      - mssql_pre_instance_results
+      - mssql_post_instance_results
+      - mssql_postcheck_missing_instances
+      - mssql_postcheck_probe_failed_instances
+      - mssql_postcheck_db_malformed
+      - mssql_postcheck_db_query_failed
+      - mssql_build_progressed
+      - mssql_build_unchanged
+      - mssql_build_regressed
+      - mssql_build_progression_missing_majors
       - mssql_patched
       - mssql_failure_reason
       - mssql_failure_reason_code

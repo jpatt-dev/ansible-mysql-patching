@@ -1,13 +1,68 @@
 ---
-# Postcheck — verify builds/services/databases when connectivity allows.
+# Postcheck — verify instances/probes/services/databases and before/after builds.
+# Does not claim exact target-build compliance.
+
+- name: Preserve pre-patch expected instance snapshot before rediscovery
+  ansible.builtin.set_fact:
+    mssql_pre_instances_expected: "{{ mssql_pre_instances_expected | default(mssql_pre_instance_results | default([])) }}"
+  changed_when: false
+  tags:
+    - postcheck
 
 - name: Refresh discovery for post-build verification
   ansible.builtin.include_tasks: discover.yml
   tags:
     - postcheck
 
-# WSUS path does not claim exact target-build compliance. Postcheck verifies
-# connectivity, services, databases, and records before/after builds only.
+- name: Map post-discovery instances by name
+  ansible.builtin.set_fact:
+    mssql_post_instances_by_name: >-
+      {{
+        dict(
+          mssql_instances | default([])
+          | map(attribute='instance_name')
+          | zip(mssql_instances | default([]))
+          | list
+        )
+      }}
+  changed_when: false
+  tags:
+    - postcheck
+
+- name: Detect missing expected instances after patch/reboot
+  ansible.builtin.set_fact:
+    mssql_postcheck_missing_instances: >-
+      {{
+        mssql_pre_instances_expected | default([])
+        | map(attribute='instance_name')
+        | reject('in', (mssql_post_instances_by_name.keys() | list))
+        | list
+      }}
+  changed_when: false
+  tags:
+    - postcheck
+
+- name: Detect failed or incomplete post-patch SQL probes for expected instances
+  ansible.builtin.set_fact:
+    mssql_postcheck_probe_failed_instances: >-
+      {%- set out = [] -%}
+      {%- for pre in mssql_pre_instances_expected | default([]) -%}
+      {%- set name = pre.instance_name -%}
+      {%- if name in mssql_post_instances_by_name -%}
+      {%- set post = mssql_post_instances_by_name[name] -%}
+      {%- if not (post.probe_ok | default(false) | bool) -%}
+      {%- set _ = out.append(name) -%}
+      {%- elif ((post.version.product_version | default('') | string | trim | length) == 0) -%}
+      {%- set _ = out.append(name) -%}
+      {%- elif ((post.version.major_version | default(0) | int) <= 0) -%}
+      {%- set _ = out.append(name) -%}
+      {%- endif -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ out }}
+  changed_when: false
+  tags:
+    - postcheck
 
 - name: Inspect SQL services for targeted instances
   ansible.windows.win_service_info:
@@ -107,36 +162,102 @@
   tags:
     - postcheck
 
-- name: Derive database validation health
+- name: Derive database validation health with fail-closed malformed parsing
   ansible.builtin.set_fact:
+    mssql_postcheck_db_malformed: >-
+      {{
+        mssql_definition_verify_databases | default(true) | bool
+        and (
+          patch_attempted | default(false) | bool
+          or (patch_status | default('') in ['none_applicable', 'success', 'reboot_required'])
+        )
+        and (
+          (mssql_db_validation is not defined)
+          or (mssql_db_validation is skipped)
+          or (
+            (mssql_db_validation.results | default([]) | length)
+            != (mssql_instances_targeted | default([]) | length)
+          )
+          or (
+            (
+              mssql_db_validation.results | default([])
+              | rejectattr('stdout', 'defined')
+              | list | length
+            ) > 0
+          )
+          or (
+            (
+              mssql_db_validation.results | default([])
+              | map(attribute='stdout')
+              | map('default', '')
+              | map('trim')
+              | reject('match', '^\{')
+              | list | length
+            ) > 0
+          )
+        )
+      }}
     mssql_postcheck_db_query_failed: >-
       {{
-        mssql_db_validation.results | default([])
-        | map(attribute='stdout')
-        | map('default', '{}')
-        | map('from_json')
-        | selectattr('ok', 'defined')
-        | rejectattr('ok')
-        | list
-        | length > 0
+        (
+          mssql_db_validation.results | default([])
+          | map(attribute='stdout')
+          | map('default', '{}')
+          | select('match', '^\{')
+          | map('from_json')
+          | rejectattr('ok', 'defined')
+          | list | length > 0
+        )
+        or (
+          mssql_db_validation.results | default([])
+          | map(attribute='stdout')
+          | map('default', '{}')
+          | select('match', '^\{')
+          | map('from_json')
+          | selectattr('ok', 'defined')
+          | rejectattr('ok')
+          | list | length > 0
+        )
+        or (
+          mssql_db_validation.results | default([])
+          | map(attribute='stdout')
+          | map('default', '{}')
+          | select('match', '^\{')
+          | map('from_json')
+          | rejectattr('unexpected_count', 'defined')
+          | list | length > 0
+        )
       }}
     mssql_postcheck_db_unexpected_states: >-
       {{
         mssql_db_validation.results | default([])
         | map(attribute='stdout')
         | map('default', '{}')
+        | select('match', '^\{')
         | map('from_json')
         | selectattr('unexpected_count', 'defined')
         | selectattr('unexpected_count', 'gt', 0)
         | list
         | length > 0
       }}
-  when: mssql_db_validation is defined
+  when:
+    - mssql_definition_verify_databases | default(true) | bool
+    - patch_attempted | default(false) | bool
+      or (patch_status | default('') in ['none_applicable', 'success', 'reboot_required'])
   changed_when: false
   tags:
     - postcheck
 
-- name: Capture post-build summary
+- name: Initialize database validation facts when DB verify skipped
+  ansible.builtin.set_fact:
+    mssql_postcheck_db_malformed: "{{ mssql_postcheck_db_malformed | default(false) | bool }}"
+    mssql_postcheck_db_query_failed: "{{ mssql_postcheck_db_query_failed | default(false) | bool }}"
+    mssql_postcheck_db_unexpected_states: "{{ mssql_postcheck_db_unexpected_states | default(false) | bool }}"
+  changed_when: false
+  tags:
+    - postcheck
+
+- name: Capture post-build summary and per-instance build deltas
   ansible.builtin.set_fact:
     mssql_post_builds: >-
       {{
@@ -146,10 +267,92 @@
       }}
     mssql_post_instance_results: >-
       {%- set out = [] -%}
-      {%- for i in mssql_instances_targeted | default([]) -%}
-      {%- set _ = out.append({'instance_name': i.instance_name, 'build': i.version.product_version | default('')}) -%}
+      {%- for pre in mssql_pre_instances_expected | default([]) -%}
+      {%- set name = pre.instance_name -%}
+      {%- set pre_build = pre.build | default('') | string -%}
+      {%- set pre_major = pre.major | default('') | string -%}
+      {%- if name in mssql_post_instances_by_name -%}
+      {%- set post = mssql_post_instances_by_name[name] -%}
+      {%- set post_build = post.version.product_version | default('') | string -%}
+      {%- set post_major = post.version.major_version | default(pre_major) | string -%}
+      {%- set probe_ok = post.probe_ok | default(false) | bool -%}
+      {%- else -%}
+      {%- set post_build = '' -%}
+      {%- set post_major = pre_major -%}
+      {%- set probe_ok = false -%}
+      {%- endif -%}
+      {%- if (not probe_ok) or (post_build | length == 0) -%}
+      {%- set delta = 'probe_failed' -%}
+      {%- elif pre_build | length == 0 -%}
+      {%- set delta = 'missing_pre_build' -%}
+      {%- elif post_build is version(pre_build, '<') -%}
+      {%- set delta = 'regressed' -%}
+      {%- elif post_build is version(pre_build, '>') -%}
+      {%- set delta = 'progressed' -%}
+      {%- else -%}
+      {%- set delta = 'unchanged' -%}
+      {%- endif -%}
+      {%- set _ = out.append({
+            'instance_name': name,
+            'major': post_major,
+            'pre_build': pre_build,
+            'build': post_build,
+            'post_build': post_build,
+            'delta': delta,
+            'probe_ok': probe_ok
+          }) -%}
       {%- endfor -%}
       {{ out }}
+  changed_when: false
+  tags:
+    - postcheck
+
+- name: Classify build deltas
+  ansible.builtin.set_fact:
+    mssql_build_regressed: >-
+      {{
+        mssql_post_instance_results | default([])
+        | selectattr('delta', 'equalto', 'regressed')
+        | list
+      }}
+    mssql_build_unchanged: >-
+      {{
+        mssql_post_instance_results | default([])
+        | selectattr('delta', 'equalto', 'unchanged')
+        | list
+      }}
+    mssql_build_progressed: >-
+      {{
+        mssql_post_instance_results | default([])
+        | selectattr('delta', 'equalto', 'progressed')
+        | list
+      }}
+  changed_when: false
+  tags:
+    - postcheck
+
+- name: Detect missing build progression for majors with verified installed updates
+  ansible.builtin.set_fact:
+    mssql_build_progression_missing_majors: >-
+      {%- set missing = [] -%}
+      {%- set progressed_majors = mssql_build_progressed | default([]) | map(attribute='major') | map('string') | unique | list -%}
+      {%- for major in (mssql_wsus_selected_majors | default([]) | map('string') | list) -%}
+      {%- if major not in progressed_majors -%}
+      {%- set _ = missing.append(major) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ missing }}
+  when:
+    - patch_attempted | default(false) | bool
+    - mssql_wsus_install_ok | default(false) | bool
+    - (mssql_wsus_selected_majors | default([]) | length) > 0
+  changed_when: false
+  tags:
+    - postcheck
+
+- name: Initialize missing-progression fact when install did not succeed
+  ansible.builtin.set_fact:
+    mssql_build_progression_missing_majors: "{{ mssql_build_progression_missing_majors | default([]) }}"
   changed_when: false
   tags:
     - postcheck
@@ -161,14 +364,24 @@
         'failed'
         if (
           (mssql_instance_scope_blocked | default(false) | bool)
+          or ((mssql_postcheck_missing_instances | default([]) | length) > 0)
+          or ((mssql_postcheck_probe_failed_instances | default([]) | length) > 0)
           or (mssql_postcheck_services_failed | default(false) | bool)
           or (mssql_postcheck_agent_failed | default(false) | bool)
+          or (mssql_postcheck_db_malformed | default(false) | bool)
           or (mssql_postcheck_db_query_failed | default(false) | bool)
           or (mssql_postcheck_db_unexpected_states | default(false) | bool)
+          or ((mssql_build_regressed | default([]) | length) > 0)
         )
         else (
           'degraded'
-          if (pending_reboot | default(false) | bool)
+          if (
+            (pending_reboot | default(false) | bool)
+            or (
+              (mssql_wsus_install_ok | default(false) | bool)
+              and ((mssql_build_progression_missing_majors | default([]) | length) > 0)
+            )
+          )
           else 'ok'
         )
       }}
@@ -176,10 +389,18 @@
       {{
         (manual_followup_required | default(false) | bool)
         or (pending_reboot | default(false) | bool)
+        or ((mssql_postcheck_missing_instances | default([]) | length) > 0)
+        or ((mssql_postcheck_probe_failed_instances | default([]) | length) > 0)
         or (mssql_postcheck_services_failed | default(false) | bool)
         or (mssql_postcheck_agent_failed | default(false) | bool)
+        or (mssql_postcheck_db_malformed | default(false) | bool)
         or (mssql_postcheck_db_query_failed | default(false) | bool)
         or (mssql_postcheck_db_unexpected_states | default(false) | bool)
+        or ((mssql_build_regressed | default([]) | length) > 0)
+        or (
+          (mssql_wsus_install_ok | default(false) | bool)
+          and ((mssql_build_progression_missing_majors | default([]) | length) > 0)
+        )
       }}
   changed_when: false
   tags:
@@ -190,7 +411,12 @@
     msg: >-
       postcheck host={{ inventory_hostname }}
       status={{ postcheck_status }}
-      instances={{ mssql_instances_targeted | default([]) | length }}
+      missing={{ mssql_postcheck_missing_instances | default([]) }}
+      probe_failed={{ mssql_postcheck_probe_failed_instances | default([]) }}
+      progressed={{ mssql_build_progressed | default([]) | length }}
+      unchanged={{ mssql_build_unchanged | default([]) | length }}
+      regressed={{ mssql_build_regressed | default([]) | length }}
+      progression_missing_majors={{ mssql_build_progression_missing_majors | default([]) }}
       pending_reboot={{ pending_reboot | default(false) }}
   changed_when: false
   tags:

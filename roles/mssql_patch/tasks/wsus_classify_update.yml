@@ -1,6 +1,8 @@
 ---
 # Classify one win_updates selected item into verified or rejected.
 # Expects mssql_wsus_item with .key (guid) and .value (payload).
+# Associates a verified update with exactly one host SQL major whose
+# verified product categories and title year both match that major.
 
 - name: Extract update fields for classification
   ansible.builtin.set_fact:
@@ -49,50 +51,19 @@
   when: not (mssql_wsus_meta_ok | bool)
   changed_when: false
 
-- name: Evaluate SQL identity signals
+- name: Evaluate SQL identity, major association, and branch signals
   when: mssql_wsus_meta_ok | bool
   vars:
     mssql_wsus_cu_num_pattern: '\bcu[0-9]+\b'
     mssql_wsus_gdr_pattern: '\bgdr\b'
   block:
-    - name: Derive identity and branch signals
+    - name: Derive SQL title and branch signals
       ansible.builtin.set_fact:
         mssql_wsus_title_sql: >-
           {{
             ('sql server' in mssql_wsus_title_l)
             or ('sqlserver' in mssql_wsus_title_l)
             or ('mssql' in mssql_wsus_title_l)
-          }}
-        mssql_wsus_category_exact: >-
-          {{
-            (
-              (
-                mssql_wsus_categories_effective
-                | map('string')
-                | map('trim')
-                | map('lower')
-                | list
-              )
-              | intersect(
-                mssql_wsus_categories
-                | map('string')
-                | map('trim')
-                | map('lower')
-                | list
-              )
-              | list | length
-            ) > 0
-          }}
-        mssql_wsus_title_major: >-
-          {{
-            (
-              mssql_wsus_host_years | default([])
-              | map('string')
-              | map('lower')
-              | map('regex_replace', '^', 'sql server ')
-              | select('in', mssql_wsus_title_l)
-              | list | length
-            ) > 0
           }}
         mssql_wsus_cu_signal: >-
           {{
@@ -101,25 +72,130 @@
             or ('(cu' in mssql_wsus_title_l)
           }}
         mssql_wsus_gdr_signal: "{{ mssql_wsus_title_l is search(mssql_wsus_gdr_pattern) }}"
+        mssql_wsus_update_cats_l: >-
+          {{
+            mssql_wsus_categories
+            | map('string')
+            | map('trim')
+            | map('lower')
+            | list
+          }}
       changed_when: false
 
-    - name: Detect ambiguous CU+GDR title
+    - name: Initialize per-update major match accumulation
+      ansible.builtin.set_fact:
+        mssql_wsus_matched_majors: []
+        mssql_wsus_title_major_hits: []
+        mssql_wsus_category_major_hits: []
+      changed_when: false
+
+    - name: Match update against each host SQL major (title year + major-specific categories)
+      ansible.builtin.set_fact:
+        mssql_wsus_matched_majors: >-
+          {{
+            mssql_wsus_matched_majors
+            + (
+              [mssql_wsus_major_key]
+              if (
+                (mssql_wsus_title_hit | bool)
+                and (mssql_wsus_category_hit | bool)
+              )
+              else []
+            )
+          }}
+        mssql_wsus_title_major_hits: >-
+          {{
+            mssql_wsus_title_major_hits
+            + ([mssql_wsus_major_key] if (mssql_wsus_title_hit | bool) else [])
+          }}
+        mssql_wsus_category_major_hits: >-
+          {{
+            mssql_wsus_category_major_hits
+            + ([mssql_wsus_major_key] if (mssql_wsus_category_hit | bool) else [])
+          }}
+      vars:
+        mssql_wsus_major_key: "{{ item | string }}"
+        mssql_wsus_major_year: "{{ mssql_wsus_year_by_major[mssql_wsus_major_key] | default('') | string | lower }}"
+        mssql_wsus_major_cats: "{{ mssql_wsus_categories_by_major[mssql_wsus_major_key] | default([]) }}"
+        mssql_wsus_title_hit: >-
+          {{
+            (mssql_wsus_major_year | length) > 0
+            and (('sql server ' ~ mssql_wsus_major_year) in mssql_wsus_title_l)
+          }}
+        mssql_wsus_category_hit: >-
+          {{
+            (
+              (
+                mssql_wsus_major_cats
+                | map('string')
+                | map('trim')
+                | map('lower')
+                | list
+              )
+              | intersect(mssql_wsus_update_cats_l)
+              | list | length
+            ) > 0
+          }}
+      loop: "{{ mssql_wsus_host_majors }}"
+      changed_when: false
+
+    - name: Detect ambiguous CU+GDR title and branch transition signals
       ansible.builtin.set_fact:
         mssql_wsus_branch_ambiguous: >-
           {{
             (mssql_wsus_cu_signal | bool)
             and (mssql_wsus_gdr_signal | bool)
           }}
-        mssql_wsus_branch_ok: >-
+        mssql_wsus_update_branch: >-
           {{
-            (
+            'CU'
+            if (
               (mssql_wsus_cu_signal | bool)
               and (not (mssql_wsus_gdr_signal | bool))
             )
-            or (
-              (mssql_wsus_gdr_signal | bool)
-              and (not (mssql_wsus_cu_signal | bool))
+            else (
+              'GDR'
+              if (
+                (mssql_wsus_gdr_signal | bool)
+                and (not (mssql_wsus_cu_signal | bool))
+              )
+              else 'unknown'
             )
+          }}
+        mssql_wsus_exact_major: >-
+          {{
+            mssql_wsus_matched_majors[0] | string
+            if ((mssql_wsus_matched_majors | length) == 1)
+            else ''
+          }}
+        mssql_wsus_category_title_mismatch: >-
+          {{
+            (
+              (mssql_wsus_title_major_hits | length) > 0
+              or (mssql_wsus_category_major_hits | length) > 0
+            )
+            and ((mssql_wsus_matched_majors | length) != 1)
+          }}
+      changed_when: false
+
+    - name: Derive expected host servicing branch for the matched major
+      ansible.builtin.set_fact:
+        mssql_wsus_expected_branch: >-
+          {{
+            mssql_wsus_branch_by_major[mssql_wsus_exact_major] | default('unknown')
+            if ((mssql_wsus_exact_major | length) > 0)
+            else 'unknown'
+          }}
+      changed_when: false
+
+    - name: Detect unintended CU/GDR branch transition against discovered host branch
+      ansible.builtin.set_fact:
+        mssql_wsus_branch_transition: >-
+          {{
+            ((mssql_wsus_exact_major | length) > 0)
+            and (mssql_wsus_update_branch in ['CU', 'GDR'])
+            and (mssql_wsus_expected_branch in ['CU', 'GDR'])
+            and (mssql_wsus_update_branch != mssql_wsus_expected_branch)
           }}
       changed_when: false
 
@@ -137,7 +213,43 @@
       when: mssql_wsus_branch_ambiguous | bool
       changed_when: false
 
-    - name: Reject non-SQL or category/major mismatch or already-installed
+    - name: Reject category/title major mismatch
+      ansible.builtin.set_fact:
+        mssql_wsus_rejected_updates: >-
+          {{
+            mssql_wsus_rejected_updates
+            + [{
+              'guid': mssql_wsus_guid,
+              'title': mssql_wsus_title,
+              'reason': 'category_title_major_mismatch'
+            }]
+          }}
+      when:
+        - not (mssql_wsus_branch_ambiguous | bool)
+        - mssql_wsus_category_title_mismatch | bool
+      changed_when: false
+
+    - name: Reject unintended CU/GDR branch transition
+      ansible.builtin.set_fact:
+        mssql_wsus_rejected_updates: >-
+          {{
+            mssql_wsus_rejected_updates
+            + [{
+              'guid': mssql_wsus_guid,
+              'title': mssql_wsus_title,
+              'sql_major': mssql_wsus_exact_major,
+              'update_branch': mssql_wsus_update_branch,
+              'expected_branch': mssql_wsus_expected_branch,
+              'reason': 'branch_transition'
+            }]
+          }}
+      when:
+        - not (mssql_wsus_branch_ambiguous | bool)
+        - not (mssql_wsus_category_title_mismatch | bool)
+        - mssql_wsus_branch_transition | bool
+      changed_when: false
+
+    - name: Reject non-SQL or incomplete major association or already-installed
       ansible.builtin.set_fact:
         mssql_wsus_rejected_updates: >-
           {{
@@ -150,18 +262,19 @@
           }}
       when:
         - not (mssql_wsus_branch_ambiguous | bool)
+        - not (mssql_wsus_category_title_mismatch | bool)
+        - not (mssql_wsus_branch_transition | bool)
         - >
           not (
             (mssql_wsus_title_sql | bool)
-            and (mssql_wsus_category_exact | bool)
-            and (mssql_wsus_title_major | bool)
-            and (mssql_wsus_branch_ok | bool)
+            and ((mssql_wsus_matched_majors | length) == 1)
+            and (mssql_wsus_update_branch in ['CU', 'GDR'])
             and (mssql_wsus_installed is boolean)
             and (not (mssql_wsus_installed | bool))
           )
       changed_when: false
 
-    - name: Accept positively verified MSSQL update
+    - name: Accept positively verified MSSQL update bound to one SQL major
       ansible.builtin.set_fact:
         mssql_wsus_verified_updates: >-
           {{
@@ -171,15 +284,19 @@
               'title': mssql_wsus_title,
               'kb': mssql_wsus_kb_list,
               'categories': mssql_wsus_categories,
-              'installed': mssql_wsus_installed
+              'installed': mssql_wsus_installed,
+              'sql_major': mssql_wsus_exact_major,
+              'update_branch': mssql_wsus_update_branch,
+              'expected_branch': mssql_wsus_expected_branch
             }]
           }}
       when:
         - not (mssql_wsus_branch_ambiguous | bool)
+        - not (mssql_wsus_category_title_mismatch | bool)
+        - not (mssql_wsus_branch_transition | bool)
         - mssql_wsus_title_sql | bool
-        - mssql_wsus_category_exact | bool
-        - mssql_wsus_title_major | bool
-        - mssql_wsus_branch_ok | bool
+        - (mssql_wsus_matched_majors | length) == 1
+        - mssql_wsus_update_branch in ['CU', 'GDR']
         - mssql_wsus_installed is boolean
         - not (mssql_wsus_installed | bool)
       changed_when: false

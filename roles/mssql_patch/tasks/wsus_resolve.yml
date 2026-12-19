@@ -1,7 +1,7 @@
 ---
 # Read-only WSUS resolution for MSSQL. Never installs or reboots.
 # Discovers applicable SQL updates from managed WSUS using verified product
-# categories for majors present on the host. Supports multiple verified updates.
+# categories for majors present on the host. One verified update per SQL major.
 # Empty accept_list is never used for install — only for the initial catalog search.
 
 - name: Initialize WSUS resolve facts
@@ -12,11 +12,18 @@
     mssql_wsus_selected_updates: []
     mssql_wsus_selected_guids: []
     mssql_wsus_selected_kbs: []
+    mssql_wsus_selected_majors: []
     mssql_wsus_accept_list: []
     mssql_wsus_categories_effective: []
+    mssql_wsus_categories_by_major: {}
+    mssql_wsus_year_by_major: {}
+    mssql_wsus_branch_by_major: {}
+    mssql_wsus_branch_status_by_major: {}
+    mssql_wsus_major_context: []
     mssql_wsus_search_ok: false
     mssql_wsus_module_update_count: 0
     mssql_wsus_rejected_updates: []
+    mssql_wsus_verified_updates: []
   changed_when: false
   tags:
     - precheck
@@ -39,17 +46,23 @@
     - precheck
     - wsus
 
-- name: Initialize category accumulation
+- name: Initialize category and servicing-branch accumulation
   ansible.builtin.set_fact:
     mssql_wsus_categories_effective: []
     mssql_wsus_majors_missing_categories: []
     mssql_wsus_host_years: []
+    mssql_wsus_categories_by_major: {}
+    mssql_wsus_year_by_major: {}
+    mssql_wsus_branch_by_major: {}
+    mssql_wsus_branch_status_by_major: {}
+    mssql_wsus_major_context: []
+    mssql_wsus_majors_unsafe_branch: []
   changed_when: false
   tags:
     - precheck
     - wsus
 
-- name: Accumulate verified categories and years per host major
+- name: Accumulate verified categories, years, and discovered servicing branch per major
   ansible.builtin.set_fact:
     mssql_wsus_categories_effective: >-
       {{
@@ -73,13 +86,120 @@
       {{
         mssql_wsus_host_years
         + (
-          [mssql_wsus_sql_major_year_map[mssql_wsus_major_key] | string]
-          if (mssql_wsus_major_key in (mssql_wsus_sql_major_year_map | default({})))
+          [mssql_wsus_major_year]
+          if (mssql_wsus_major_year | length) > 0
           else []
         )
       }}
+    mssql_wsus_categories_by_major: >-
+      {{
+        mssql_wsus_categories_by_major
+        | combine({
+            mssql_wsus_major_key: (
+              (mssql_wsus_product_categories_by_major[mssql_wsus_major_key] | default([]))
+              | map('string')
+              | map('trim')
+              | reject('equalto', '')
+              | unique
+              | list
+            )
+          })
+      }}
+    mssql_wsus_year_by_major: >-
+      {{
+        mssql_wsus_year_by_major
+        | combine({mssql_wsus_major_key: mssql_wsus_major_year})
+      }}
+    mssql_wsus_branch_by_major: >-
+      {{
+        mssql_wsus_branch_by_major
+        | combine({
+            mssql_wsus_major_key: (
+              mssql_wsus_major_branches[0]
+              if (
+                (mssql_wsus_branch_status == 'ok')
+                and ((mssql_wsus_major_branches | length) == 1)
+              )
+              else 'unknown'
+            )
+          })
+      }}
+    mssql_wsus_branch_status_by_major: >-
+      {{
+        mssql_wsus_branch_status_by_major
+        | combine({mssql_wsus_major_key: mssql_wsus_branch_status})
+      }}
+    mssql_wsus_majors_unsafe_branch: >-
+      {{
+        mssql_wsus_majors_unsafe_branch
+        + ([mssql_wsus_major_key] if (mssql_wsus_branch_status != 'ok') else [])
+      }}
+    mssql_wsus_major_context: >-
+      {{
+        mssql_wsus_major_context
+        + [{
+          'sql_major': mssql_wsus_major_key,
+          'year': mssql_wsus_major_year,
+          'categories': (
+            (mssql_wsus_product_categories_by_major[mssql_wsus_major_key] | default([]))
+            | map('string')
+            | map('trim')
+            | reject('equalto', '')
+            | unique
+            | list
+          ),
+          'servicing_branch': (
+            mssql_wsus_major_branches[0]
+            if (
+              (mssql_wsus_branch_status == 'ok')
+              and ((mssql_wsus_major_branches | length) == 1)
+            )
+            else 'unknown'
+          ),
+          'branch_status': mssql_wsus_branch_status,
+          'discovered_branches': mssql_wsus_major_branches
+        }]
+      }}
   vars:
     mssql_wsus_major_key: "{{ item | string }}"
+    mssql_wsus_major_year: >-
+      {{
+        mssql_wsus_sql_major_year_map[mssql_wsus_major_key] | string
+        if (mssql_wsus_major_key in (mssql_wsus_sql_major_year_map | default({})))
+        else ''
+      }}
+    mssql_wsus_major_branches: >-
+      {%- set out = [] -%}
+      {%- for i in mssql_instances_targeted | default([]) -%}
+      {%- if (i.probe_ok | default(false) | bool)
+            and ((i.version.major_version | default(0) | int) == (item | int)) -%}
+      {%- set _ = out.append(
+            i.version.servicing_branch_inferred | default('unknown') | string | trim | upper
+          ) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ out | reject('equalto', '') | unique | list }}
+    mssql_wsus_branch_status: >-
+      {{
+        'unknown'
+        if (
+          (mssql_wsus_major_branches | length) == 0
+          or ('UNKNOWN' in (mssql_wsus_major_branches | map('upper') | list))
+          or (
+            (
+              mssql_wsus_major_branches
+              | reject('in', ['CU', 'GDR'])
+              | list
+              | length
+            ) > 0
+          )
+        )
+        else (
+          'conflicting'
+          if ((mssql_wsus_major_branches | length) > 1)
+          else 'ok'
+        )
+      }}
   loop: "{{ mssql_wsus_host_majors }}"
   changed_when: false
   tags:
@@ -114,6 +234,22 @@
   when:
     - mssql_wsus_resolve_status == 'pending'
     - (mssql_wsus_majors_missing_categories | length) > 0
+  changed_when: false
+  tags:
+    - precheck
+    - wsus
+
+- name: Fail closed when discovered servicing branch is unknown or conflicting
+  ansible.builtin.set_fact:
+    mssql_wsus_resolve_status: failed
+    mssql_wsus_resolve_reason: >-
+      Discovered SQL servicing branch is unknown or conflicting for major(s)
+      {{ mssql_wsus_majors_unsafe_branch | join(', ') }}.
+      Branch transitions are blocked until DEV-verified metadata and DBA policy
+      validate the host servicing state (context={{ mssql_wsus_major_context }}).
+  when:
+    - mssql_wsus_resolve_status == 'pending'
+    - (mssql_wsus_majors_unsafe_branch | length) > 0
   changed_when: false
   tags:
     - precheck
@@ -270,6 +406,38 @@
         - (mssql_wsus_rejected_updates | length) > 0
       changed_when: false
 
+    - name: Block multiple verified updates for the same SQL major as ambiguous
+      ansible.builtin.set_fact:
+        mssql_wsus_resolve_status: ambiguous
+        mssql_wsus_resolve_reason: >-
+          Multiple applicable MSSQL updates were verified for the same SQL
+          major version(s). Exactly one verified update per major is allowed
+          (verified_majors={{ mssql_wsus_verified_updates | map(attribute='sql_major') | list }}).
+        mssql_wsus_verified_updates: []
+        mssql_wsus_eligible_updates: []
+        mssql_wsus_selected_updates: []
+        mssql_wsus_selected_guids: []
+        mssql_wsus_selected_kbs: []
+        mssql_wsus_selected_majors: []
+        mssql_wsus_accept_list: []
+      when:
+        - mssql_wsus_resolve_status == 'pending'
+        - (mssql_wsus_verified_updates | length) > 0
+        - >
+          (
+            mssql_wsus_verified_updates
+            | map(attribute='sql_major')
+            | list
+            | length
+          ) != (
+            mssql_wsus_verified_updates
+            | map(attribute='sql_major')
+            | unique
+            | list
+            | length
+          )
+      changed_when: false
+
     - name: Record successful search with no positively verified SQL updates
       ansible.builtin.set_fact:
         mssql_wsus_resolve_status: none_applicable
@@ -281,16 +449,26 @@
         - (mssql_wsus_verified_updates | length) == 0
       changed_when: false
 
-    - name: Accept the verified MSSQL update set
+    - name: Accept the verified MSSQL update set (one update per SQL major)
       ansible.builtin.set_fact:
         mssql_wsus_resolve_status: available
         mssql_wsus_resolve_reason: >-
           {{ mssql_wsus_verified_updates | length }} verified MSSQL update(s)
-          selected from managed WSUS.
+          selected from managed WSUS
+          (majors={{ mssql_wsus_verified_updates | map(attribute='sql_major') | list | sort }}).
         mssql_wsus_eligible_updates: "{{ mssql_wsus_verified_updates }}"
         mssql_wsus_selected_updates: "{{ mssql_wsus_verified_updates }}"
         mssql_wsus_selected_guids: >-
           {{ mssql_wsus_verified_updates | map(attribute='guid') | map('string') | list | sort }}
+        mssql_wsus_selected_majors: >-
+          {{
+            mssql_wsus_verified_updates
+            | map(attribute='sql_major')
+            | map('string')
+            | unique
+            | list
+            | sort
+          }}
         mssql_wsus_selected_kbs: "{{ mssql_wsus_kbs_normalized }}"
         mssql_wsus_accept_list: >-
           {{

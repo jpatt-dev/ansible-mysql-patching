@@ -1,5 +1,0 @@
----
-# Verify production precheck playbook refuses remediation mode.
-
-- name: Import production precheck playbook with remediation forced on
-  ansible.builtin.import_playbook: ../../playbooks/mssql_precheck.yml

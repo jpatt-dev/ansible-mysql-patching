@@ -329,7 +329,7 @@
   tags:
     - precheck
 
-- name: Capture pre-build summary
+- name: Capture pre-build summary and expected instance snapshot
   ansible.builtin.set_fact:
     mssql_pre_builds: >-
       {{
@@ -340,7 +340,25 @@
     mssql_pre_instance_results: >-
       {%- set out = [] -%}
       {%- for i in mssql_instances_targeted | default([]) -%}
-      {%- set _ = out.append({'instance_name': i.instance_name, 'build': i.version.product_version | default('')}) -%}
+      {%- set _ = out.append({
+            'instance_name': i.instance_name,
+            'build': i.version.product_version | default(''),
+            'major': i.version.major_version | default('') | string,
+            'servicing_branch': i.version.servicing_branch_inferred | default('unknown'),
+            'probe_ok': i.probe_ok | default(false) | bool
+          }) -%}
+      {%- endfor -%}
+      {{ out }}
+    mssql_pre_instances_expected: >-
+      {%- set out = [] -%}
+      {%- for i in mssql_instances_targeted | default([]) -%}
+      {%- set _ = out.append({
+            'instance_name': i.instance_name,
+            'build': i.version.product_version | default(''),
+            'major': i.version.major_version | default('') | string,
+            'servicing_branch': i.version.servicing_branch_inferred | default('unknown'),
+            'probe_ok': i.probe_ok | default(false) | bool
+          }) -%}
       {%- endfor -%}
       {{ out }}
   changed_when: false

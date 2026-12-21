@@ -1,5 +1,5 @@
 ---
-# Per-host result and target-side evidence. Population-wide aggregation is in report_aggregate.yml.
+# Per-host result and target-side evidence. Population-wide aggregation is in report_finalize.yml.
 
 - name: Collect Windows host identity for reporting
   ansible.windows.win_shell: |

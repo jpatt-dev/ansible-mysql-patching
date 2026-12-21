@@ -24,15 +24,10 @@
   vars:
     mssql_execute_patch: false
   tasks:
-    - name: Aggregate MSSQL results
+    - name: Finalize MSSQL aggregate reporting and artifacts
       ansible.builtin.include_role:
         name: mssql_patch
-        tasks_from: report_aggregate.yml
-
-    - name: Write MSSQL report files
-      ansible.builtin.include_role:
-        name: mssql_patch
-        tasks_from: report_write.yml
+        tasks_from: report_finalize.yml
 
     - name: Fail closed when precheck is blocked or failed
       ansible.builtin.fail:

@@ -13,15 +13,10 @@
   gather_facts: false
   connection: local
   tasks:
-    - name: Aggregate MSSQL results
+    - name: Finalize MSSQL aggregate reporting and artifacts
       ansible.builtin.include_role:
         name: mssql_patch
-        tasks_from: report_aggregate.yml
-
-    - name: Write MSSQL report files
-      ansible.builtin.include_role:
-        name: mssql_patch
-        tasks_from: report_write.yml
+        tasks_from: report_finalize.yml
 
     # Reporting completes before this gate so failed hosts still produce artifacts.
     - name: Fail closed when host outcome is not successful remediation
